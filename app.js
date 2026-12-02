@@ -2,7 +2,7 @@
   'use strict';
 
   // ---- Settings ----
-  const ID_PREFIX = 'peyak-v1-';          // keeps codes from clashing with other PeerJS apps
+  const ID_PREFIX = 'piyak-v1-';          // keeps codes from clashing with other PeerJS apps
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
   const CODE_LEN = 6;
   const HEARTBEAT_MS = 2000;                     // how often we ping the other side
@@ -391,7 +391,7 @@
     if (!(deadline > Date.now()) && timerLock !== 'them') setTimer(10);   // give them time to save the files
     leaveWhenDone = true;
     send({ t: 'leaving-after' });
-    addSystem('You’ll leave automatically once your files finish sending. Keep Peyak open until then.');
+    addSystem('You’ll leave automatically once your files finish sending. Keep Piyak open until then.');
     $('btn-leave').textContent = 'Leaving after send…';
     checkLeaveWhenDone();
   }
@@ -582,9 +582,9 @@
   window.addEventListener('pagehide', () => {
     if (connected) {
       send({ t: 'bye' });
-      endChat('Chat ended', 'You closed Peyak, so the conversation was erased.');
+      endChat('Chat ended', 'You closed Piyak, so the conversation was erased.');
     } else if (alone) {
-      endChat('Chat ended', 'You closed Peyak, so the conversation was erased.');
+      endChat('Chat ended', 'You closed Piyak, so the conversation was erased.');
     } else {
       teardown();
       wipeConversation();
@@ -926,7 +926,7 @@
     try {
       const pc = c.peerConnection;
       // "negotiated" = both sides create the same channel id themselves, no extra handshake needed
-      fileCh = pc.createDataChannel('peyak-files', { negotiated: true, id: 7, ordered: true });
+      fileCh = pc.createDataChannel('piyak-files', { negotiated: true, id: 7, ordered: true });
       fileCh.binaryType = 'arraybuffer';
       fileCh.bufferedAmountLowThreshold = LOW_WATER;
       fileCh.onmessage = onFileChannelMessage;
@@ -1019,7 +1019,7 @@
           clearTimeout(timer);
           const frame = document.createElement('iframe');
           frame.hidden = true;
-          frame.src = 'peyak-dl/' + encodeURIComponent(id) + '/' + encodeURIComponent(name);
+          frame.src = 'piyak-dl/' + encodeURIComponent(id) + '/' + encodeURIComponent(name);
           document.body.appendChild(frame);
           resolve({ port: mc.port1, frame });
         } else if (m.t === 'cancelled') {
@@ -1027,7 +1027,7 @@
           if (rx && rx.id === id && !rx.dropped) stopReceiving('Download cancelled');
         }
       };
-      navigator.serviceWorker.controller.postMessage({ t: 'peyak-dl', id, name, size }, [mc.port2]);
+      navigator.serviceWorker.controller.postMessage({ t: 'piyak-dl', id, name, size }, [mc.port2]);
     });
   }
 
@@ -1361,7 +1361,7 @@
     if (!code) return;
     const url = location.origin + location.pathname + '?join=' + code;
     if (navigator.share) {
-      try { await navigator.share({ title: 'Join my Peyak chat', text: 'Chat code: ' + code, url }); return; }
+      try { await navigator.share({ title: 'Join my Piyak chat', text: 'Chat code: ' + code, url }); return; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
     try { await navigator.clipboard.writeText(url); toast('Link copied'); }
@@ -1438,7 +1438,7 @@
     if (!chatActive()) return;
     if (dragDepth++ === 0) showOverlay();
   });
-  // Always stop the browser from opening a dropped file — that would leave Peyak and erase the chat
+  // Always stop the browser from opening a dropped file — that would leave Piyak and erase the chat
   window.addEventListener('dragover', (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
@@ -1498,9 +1498,9 @@
     installCard.hidden = true;
   });
 
-  window.addEventListener('appinstalled', () => { installCard.hidden = true; toast('Peyak installed'); });
+  window.addEventListener('appinstalled', () => { installCard.hidden = true; toast('Piyak installed'); });
 
-  // The service worker only makes Peyak installable. It saves nothing: no cache, no data.
+  // The service worker only makes Piyak installable. It saves nothing: no cache, no data.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

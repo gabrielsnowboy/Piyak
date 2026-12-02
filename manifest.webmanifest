@@ -1,6 +1,6 @@
 {
-  "name": "Peyak",
-  "short_name": "Peyak",
+  "name": "Piyak",
+  "short_name": "Piyak",
   "description": "Private two-person chat. No accounts. Nothing saved. When either person leaves, the conversation is erased.",
   "id": "./",
   "start_url": "./",

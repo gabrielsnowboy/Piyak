@@ -1,5 +1,5 @@
-// Peyak service worker
-// 1. Lets phones install Peyak as an app.
+// Piyak service worker
+// 1. Lets phones install Piyak as an app.
 // 2. Lets big incoming files flow straight into the Downloads folder while they arrive,
 //    so they never have to fit in memory. The data only passes through: it is never cached.
 // It deliberately stores NOTHING: no offline cache, no messages, no files.
@@ -21,7 +21,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   const d = event.data;
   const port = event.ports && event.ports[0];
-  if (!d || d.t !== 'peyak-dl' || !port) return;
+  if (!d || d.t !== 'piyak-dl' || !port) return;
   const id = String(d.id);
   let ctrl;
   const stream = new ReadableStream({
@@ -53,7 +53,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
   // A big file download that the page asked for
-  const m = url.origin === self.location.origin && url.pathname.match(/\/peyak-dl\/([^/]+)\//);
+  const m = url.origin === self.location.origin && url.pathname.match(/\/piyak-dl\/([^/]+)\//);
   if (m) {
     const id = decodeURIComponent(m[1]);
     const dl = downloads.get(id);
@@ -77,9 +77,9 @@ self.addEventListener('fetch', (event) => {
     fetch(event.request, { cache: 'no-store' }).catch(() =>
       new Response(
         '<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-        '<title>Peyak</title><body style="margin:0;height:100vh;display:grid;place-items:center;' +
+        '<title>Piyak</title><body style="margin:0;height:100vh;display:grid;place-items:center;' +
         'background:#0f1115;color:#e8eaf0;font:16px system-ui,sans-serif;text-align:center;padding:24px">' +
-        '<div><h2>You’re offline</h2><p style="color:#8b92a3">Peyak needs an internet connection to reach the other person.<br>Reconnect and try again.</p></div>',
+        '<div><h2>You’re offline</h2><p style="color:#8b92a3">Piyak needs an internet connection to reach the other person.<br>Reconnect and try again.</p></div>',
         { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
       )
     )
