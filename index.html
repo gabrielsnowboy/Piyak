@@ -123,6 +123,11 @@
         <option value="240">4 hours</option>
         <option value="1440">24 hours</option>
       </select>
+      <label class="lock-check" id="lock-wrap" title="Lock the timer so only you can change it">
+        <input type="checkbox" id="timer-lock">
+        <span class="lock-box" aria-hidden="true"></span>
+        🔒 <span id="timer-lock-label">Lock</span>
+      </label>
       <button type="button" class="once-toggle" id="once-toggle" aria-pressed="false" title="Each message erases itself once a newer one has been read">🔥 1-and-done: Off</button>
       <button type="button" class="sound-toggle" aria-pressed="false" title="Play sounds for new messages, files and people joining or leaving">🔕 Sounds: Off</button>
       <span class="timer-left" id="timer-left">Ends when anyone leaves</span>

@@ -449,3 +449,30 @@
     .composer { padding: 14px 64px 20px; }
     .typing { padding: 0 68px 6px; }
   }
+
+  /* ---------- Timer lock ---------- */
+  .lock-check {
+    display: inline-flex; align-items: center; gap: 6px;
+    font: 600 12.5px/1 system-ui, sans-serif; color: var(--muted);
+    padding: 5px 10px 5px 7px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--bg);
+    cursor: pointer; user-select: none;
+  }
+  .lock-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .lock-box {
+    width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0;
+    border: 1.5px solid var(--muted); display: grid; place-items: center;
+  }
+  .lock-check input:checked + .lock-box { background: var(--accent); border-color: var(--accent); }
+  .lock-check input:checked + .lock-box::after {
+    content: ""; width: 4px; height: 8px; margin-top: -2px;
+    border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+  }
+  .lock-check input:focus-visible + .lock-box { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .lock-check.locked { color: #8cc4ff; border-color: #1f4d80; background: #102a45; }
+  .lock-check.theirs { color: #ffcf8a; border-color: #6b5a24; background: #2a2410; cursor: not-allowed; }
+  .lock-check.theirs input:checked + .lock-box { background: #b8892a; border-color: #b8892a; }
+  .lock-check input:disabled + .lock-box { opacity: .9; }
+  @media (min-width: 900px) {
+    .lock-check { padding: 9px 12px 9px 10px; font-size: 13.5px; }
+  }

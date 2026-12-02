@@ -64,6 +64,7 @@ By default, a chat ends for both people the moment either one leaves. The **⏱ 
 - With a timer set, if one person leaves (or loses connection), **the chat stays open for the other person** until the set time. They can keep reading and save any files they received. They can't send new messages, because nobody is there to receive them.
 - At the set time, the chat is **erased on both devices**, even if you're both still chatting.
 - The person who stays can tap **Erase now** any time to wipe it early.
+- **🔒 Lock the timer:** tick **Lock** next to the timer to lock in the current setting. The other person's timer menu is greyed out and shows **Locked by them**, so they can't change it. Only the person who locked it can change the timer or unlock it. If you both tap Lock at the same moment, the person who created the code keeps the lock. You can also lock the timer on **Off** to make sure the chat ends the moment anyone leaves.
 - Closing Peyak still erases everything on that device right away, timer or not.
 
 **Leaving while a file is still sending:** files travel directly between the two devices, so the sender has to stay until a file finishes. If you tap **Leave** while files are sending, you can choose:

@@ -50,6 +50,7 @@
   let pendingJobs = 0;        // files queued or sending
   let goneRetries = 0;
   let onceMode = false;       // 1-and-done: older messages erase once a newer one is read
+  let timerLock = null;       // who locked the timer: 'me', 'them' or null
 
   // ---- Elements ----
   const $ = (id) => document.getElementById(id);
@@ -112,6 +113,7 @@
     clearInterval(timerTick); timerTick = null;
     deadline = 0; timerOption = 0; alone = false; leaveWhenDone = false; pendingJobs = 0; goneRetries = 0;
     onceMode = false;
+    timerLock = null;
     resetChatChrome();
   }
 
@@ -223,7 +225,11 @@
         applyOnce(!!data.on, false);
         break;
       case 'timer':
-        applyTimer(Number(data.option), Number(data.ms), false);
+        if (timerLock === 'me') { resendTimerState(); break; }   // locked by me — ignore and correct them
+        applyTimer(Number(data.option), Number(data.ms), false, !!data.quiet);
+        break;
+      case 'timer-lock':
+        onLockMessage(!!data.locked);
         break;
       case 'leaving-after':
         addSystem('The other person will leave once their files finish sending.');
@@ -347,7 +353,7 @@
       : 'The conversation will be erased for both of you.';
     if (pendingJobs > 0 && !leaveWhenDone) {
       const options = [
-        { label: otherKeeps ? 'Finish sending, then leave' : 'Finish sending, then leave (keeps chat open 10 more min for them)', value: 'after', primary: true },
+        { label: (otherKeeps || timerLock === 'them') ? 'Finish sending, then leave' : 'Finish sending, then leave (keeps chat open 10 more min for them)', value: 'after', primary: true },
         { label: 'Leave now (stops the files)', value: 'now', danger: true },
         { label: 'Stay', value: 'stay' }
       ];
@@ -382,7 +388,7 @@
   }
 
   function startLeaveWhenDone() {
-    if (!(deadline > Date.now())) setTimer(10);   // give them time to save the files
+    if (!(deadline > Date.now()) && timerLock !== 'them') setTimer(10);   // give them time to save the files
     leaveWhenDone = true;
     send({ t: 'leaving-after' });
     addSystem('You’ll leave automatically once your files finish sending. Keep Peyak open until then.');
@@ -429,6 +435,7 @@
     $('head-dot').classList.add('off');
     $('btn-leave').textContent = 'Erase now';
     $('timer-select').disabled = true;
+    $('timer-lock').disabled = true;
     $('once-toggle').disabled = true;
     inputEl.disabled = true; inputEl.placeholder = 'The other person left';
     $('btn-attach').disabled = true; $('btn-send').disabled = true;
@@ -444,6 +451,7 @@
     $('head-dot').classList.remove('off');
     $('btn-leave').textContent = 'Leave & erase';
     const sel = $('timer-select'); sel.disabled = false; sel.value = '0';
+    updateLockUi();
     const once = $('once-toggle'); once.disabled = false; once.setAttribute('aria-pressed', 'false'); once.textContent = '🔥 1-and-done: Off';
     inputEl.disabled = false; inputEl.placeholder = window.matchMedia('(pointer: fine)').matches ? 'Type a message or drop files here…' : 'Type a message…';
     $('btn-attach').disabled = false; $('btn-send').disabled = false;
@@ -461,12 +469,57 @@
 
   // Called when *I* pick a timer
   function setTimer(min) {
+    if (timerLock === 'them') { $('timer-select').value = String(timerOption); return; }
     const ms = min > 0 ? min * 60 * 1000 : 0;
     applyTimer(min, ms, true);
     send({ t: 'timer', option: min, ms });
   }
 
-  function applyTimer(min, ms, mine) {
+  // ---- Timer lock ----
+  function setLock(on) {
+    if (timerLock === 'them') return;                 // only the person who locked it can unlock it
+    timerLock = on ? 'me' : null;
+    send({ t: 'timer-lock', locked: on });
+    updateLockUi();
+    addSystem(on
+      ? `You locked the timer${deadline ? ' at ' + optionLabel(timerOption) : ' (Off)'}. Only you can change it now.`
+      : 'You unlocked the timer. Either of you can change it again.');
+  }
+
+  function onLockMessage(locked) {
+    if (locked) {
+      if (timerLock === 'me') {
+        // Both tapped Lock at the same moment — the person who created the code keeps it
+        if (role === 'host') { send({ t: 'timer-lock', locked: true }); resendTimerState(); return; }
+        addSystem('You both tried to lock the timer at once — the other person’s lock wins.');
+      }
+      timerLock = 'them';
+      updateLockUi();
+      addSystem(`The other person locked the timer${deadline ? ' at ' + optionLabel(timerOption) : ' (Off)'}. Only they can change it.`);
+    } else if (timerLock === 'them') {
+      timerLock = null;
+      updateLockUi();
+      addSystem('The other person unlocked the timer. Either of you can change it again.');
+    }
+  }
+
+  // Remind the other device of my locked timer (quietly — no new chat notice)
+  function resendTimerState() {
+    send({ t: 'timer', option: timerOption, ms: deadline ? Math.max(1000, deadline - Date.now()) : 0, quiet: true });
+  }
+
+  function updateLockUi() {
+    const box = $('timer-lock'), label = $('timer-lock-label'), wrap = $('lock-wrap');
+    box.checked = timerLock !== null;
+    box.disabled = timerLock === 'them' || alone;
+    label.textContent = timerLock === 'them' ? 'Locked by them' : timerLock === 'me' ? 'Locked' : 'Lock';
+    wrap.classList.toggle('locked', timerLock !== null);
+    wrap.classList.toggle('theirs', timerLock === 'them');
+    $('timer-select').disabled = timerLock === 'them' || alone;
+    $('timer-select').title = timerLock === 'them' ? 'The other person locked the timer' : '';
+  }
+
+  function applyTimer(min, ms, mine, quiet) {
     if (!Number.isFinite(min) || !Number.isFinite(ms) || ms < 0 || ms > 24 * 60 * 60 * 1000 + 60000) return;
     timerOption = min;
     deadline = ms > 0 ? Date.now() + ms : 0;
@@ -474,6 +527,8 @@
     clearInterval(timerTick); timerTick = null;
     if (deadline) timerTick = setInterval(checkDeadline, 1000);
     updateTimerText();
+    updateLockUi();
+    if (quiet) return;
     const who = mine ? 'You' : 'The other person';
     addSystem(deadline
       ? `${who} set a ${optionLabel(min)} timer. This chat stays open until ${clockTime(deadline)} even if someone leaves, then it’s erased on both devices.`
@@ -1286,6 +1341,10 @@
   $('btn-leave').addEventListener('click', leave);
   document.querySelectorAll('.sound-toggle').forEach((b) => b.addEventListener('click', () => setSound(!soundOn)));
   $('once-toggle').addEventListener('click', () => { if (connected) setOnce(!onceMode); });
+  $('timer-lock').addEventListener('change', (e) => {
+    if (!connected) { e.target.checked = timerLock !== null; return; }
+    setLock(e.target.checked);
+  });
   $('timer-select').addEventListener('change', (e) => {
     if (!connected) return;
     setTimer(Number(e.target.value));
