@@ -194,7 +194,7 @@
       case 'msg':
         if (typeof data.text === 'string' && data.text.length) {
           clearTyping();
-          addMessage(data.text.slice(0, MAX_LEN), false);
+          addMessage(data.text.slice(0, MAX_LEN), false, validId(data.id));
           playSound('message');
         }
         break;
@@ -215,6 +215,9 @@
         break;
       case 'bye':
         remoteGone('The other person left', 'The chat has ended and the whole conversation was erased.');
+        break;
+      case 'erase':
+        onEraseRequest(data.id);
         break;
       case 'once':
         applyOnce(!!data.on, false);
@@ -566,16 +569,22 @@
     return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   }
 
-  function addMessage(text, mine) {
+  function validId(id) {
+    return typeof id === 'string' && /^[a-z0-9]{1,32}$/.test(id) ? id : '';
+  }
+
+  function addMessage(text, mine, id) {
     const el = document.createElement('div');
     el.className = 'msg text ' + (mine ? 'mine' : 'theirs');
+    if (id) el.dataset.mid = id;
+    el.dataset.final = '1';
     el.textContent = text;              // textContent = no HTML injection
     const t = document.createElement('time');
     t.textContent = timeNow();
     el.appendChild(t);
     messagesEl.appendChild(el);
     messagesEl.scrollTop = messagesEl.scrollHeight;
-    if (mine) el.dataset.seen = '1';    // you've obviously read what you wrote
+    if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }   // you've read what you wrote
     readObserver.observe(el);
     scheduleSweep();
   }
@@ -643,7 +652,7 @@
   function markVisibleAsRead() {
     if (document.visibilityState !== 'visible') return;
     let changed = false;
-    onScreen.forEach((el) => { if (!el.dataset.seen) { el.dataset.seen = '1'; changed = true; } });
+    onScreen.forEach((el) => { if (!el.dataset.seen) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); changed = true; } });
     if (changed) scheduleSweep();
   }
   document.addEventListener('visibilitychange', markVisibleAsRead);
@@ -655,18 +664,60 @@
     sweepTimer = setTimeout(sweep, 1000);   // a moment to notice the new message first
   }
 
+  // Rule: a message (text or file) is erased once the person it was SENT TO has seen it
+  // and has also seen something newer. That person's device erases it and tells the
+  // sender's device to erase its copy too — so my messages only vanish when *they've* moved on.
   function sweep() {
     if (!onceMode) return;
-    const msgs = [...messagesEl.querySelectorAll('.msg.text:not(.vanishing)')];
-    let newestRead = -1;
-    msgs.forEach((el, i) => { if (el.dataset.seen) newestRead = i; });
-    for (let i = 0; i < newestRead; i++) {
-      const el = msgs[i];
-      if (!el.dataset.seen) continue;      // never erase something you haven't read
-      el.classList.add('vanishing');
-      readObserver.unobserve(el); onScreen.delete(el);
-      setTimeout(() => { el.textContent = ''; el.remove(); }, 400);
+    const items = [...messagesEl.querySelectorAll('.msg:not(.vanishing)')];
+    let newestSeen = -1;
+    items.forEach((el, i) => { if (el.dataset.seen) newestSeen = i; });
+    for (let i = 0; i < newestSeen; i++) {
+      const el = items[i];
+      if (!el.classList.contains('theirs')) continue;   // my own messages wait for the other person
+      if (!el.dataset.seen) continue;                   // never erase something you haven't seen
+      if (!el.dataset.final) continue;                  // never erase a file that's still arriving
+      // something newer must have been seen at the same time or after this one
+      const t = Number(el.dataset.seenAt) || 0;
+      let movedOn = false;
+      for (let j = i + 1; j < items.length; j++) {
+        if (items[j].dataset.seen && (Number(items[j].dataset.seenAt) || 0) >= t) { movedOn = true; break; }
+      }
+      if (!movedOn) continue;
+      eraseItem(el);
+      if (el.dataset.mid) send({ t: 'erase', id: el.dataset.mid });
     }
+  }
+
+  // The other person read past one of MY messages → erase my copy too
+  function onEraseRequest(id) {
+    id = validId(id);
+    if (!id || !onceMode) return;
+    const el = messagesEl.querySelector('.msg.mine[data-mid="' + id + '"]');
+    if (el) eraseItem(el);
+  }
+
+  function fileBecameFinal(el) {
+    el.dataset.final = '1';
+    if (el.classList.contains('theirs')) {
+      delete el.dataset.seen; delete el.dataset.seenAt;   // you need to see the finished file
+      markVisibleAsRead();
+    }
+    scheduleSweep();
+  }
+
+  function eraseItem(el) {
+    if (el.classList.contains('vanishing')) return;
+    el.classList.add('vanishing');
+    readObserver.unobserve(el); onScreen.delete(el);
+    // free any file this bubble was holding
+    el.querySelectorAll('a[href^="blob:"], img[src^="blob:"], video[src^="blob:"], audio[src^="blob:"]').forEach((n) => {
+      const url = n.href || n.src;
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      objectUrls = objectUrls.filter((u) => u !== url);
+      if (n.pause) { try { n.pause(); } catch (e) {} }
+    });
+    setTimeout(() => { el.replaceChildren(); el.remove(); }, 400);
   }
 
   function setOnce(on) {
@@ -682,7 +733,7 @@
     btn.textContent = on ? '🔥 1-and-done: On' : '🔥 1-and-done: Off';
     const who = mine ? 'You' : 'The other person';
     addSystem(on
-      ? `${who} turned on 1-and-done. Each message erases itself once a newer one has been read.`
+      ? `${who} turned on 1-and-done. Messages and files erase themselves from both screens once the person they were sent to has read something newer. Save any file you want to keep before moving on.`
       : `${who} turned off 1-and-done. Messages stay until the chat ends.`);
     if (on) { markVisibleAsRead(); scheduleSweep(); }
   }
@@ -722,9 +773,11 @@
   }
 
   // Build a file bubble; returns handles to update it
-  function addFileBubble({ name, size, mime, mine }) {
+  function addFileBubble({ id, name, size, mime, mine }) {
     const el = document.createElement('div');
     el.className = 'msg file ' + (mine ? 'mine' : 'theirs');
+    if (id) el.dataset.mid = id;
+    if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }
 
     const row = document.createElement('div'); row.className = 'file-row';
     const icon = document.createElement('div'); icon.className = 'file-icon'; icon.textContent = fileEmoji(mime, name);
@@ -745,6 +798,7 @@
     const stick = isNearBottom();
     messagesEl.appendChild(el);
     if (stick || mine) messagesEl.scrollTop = messagesEl.scrollHeight;
+    readObserver.observe(el);
     return { el, meta, actions, bar, fill, preview, size };
   }
 
@@ -760,6 +814,7 @@
   function markFailed(ui, text) {
     if (!ui) return;
     ui.el.classList.add('failed');
+    fileBecameFinal(ui.el);
     ui.meta.textContent = formatSize(ui.size) + ' · ' + text;
     ui.bar.remove();
     ui.actions.replaceChildren();
@@ -775,6 +830,7 @@
     objectUrls.push(url);
 
     ui.bar.remove();
+    fileBecameFinal(ui.el);
     ui.meta.textContent = formatSize(blob.size) + (mine ? ' · Sent' : ' · Received');
 
     const dl = document.createElement('a');
@@ -936,7 +992,7 @@
       }
       const id = newId();
       const mime = (file.type || 'application/octet-stream').slice(0, 100);
-      const ui = addFileBubble({ name: file.name, size: file.size, mime, mine: true });
+      const ui = addFileBubble({ id, name: file.name, size: file.size, mime, mine: true });
       ui.meta.textContent = formatSize(file.size) + ' · Waiting…';
       const job = { cancelled: false, started: false, answer: null, ui };
       outgoing.set(id, job);
@@ -1048,7 +1104,7 @@
     const name = safeName(d.name);
     const mime = typeof d.mime === 'string' ? d.mime.slice(0, 100).toLowerCase() : 'application/octet-stream';
     clearTyping();
-    const ui = addFileBubble({ name, size, mime, mine: false });
+    const ui = addFileBubble({ id: d.id, name, size, mime, mine: false });
     ui.bar.hidden = true;
     playSound('file');
     const entry = { id: d.id, name, size, mime, ui, accepted: false, mode: null, stream: null };
@@ -1151,7 +1207,7 @@
       const name = safeName(m.name);
       const mime = typeof m.mime === 'string' ? m.mime.slice(0, 100).toLowerCase() : 'application/octet-stream';
       clearTyping();
-      const ui = addFileBubble({ name, size, mime, mine: false });
+      const ui = addFileBubble({ id: m.id, name, size, mime, mine: false });
       entry = { id: m.id, name, size, mime, ui, accepted: true, mode: 'memory', stream: null };
       addButton(ui, 'Stop', () => stopReceivingId(m.id));
       playSound('file');
@@ -1174,6 +1230,7 @@
       f.ui.bar.remove();
       f.ui.actions.replaceChildren();
       f.ui.meta.textContent = formatSize(f.size) + ' · Saved to your Downloads';
+      fileBecameFinal(f.ui.el);
     } else {
       finishFileUi(f.ui, f.parts, f.name, f.mime, false);
       f.parts = null;
@@ -1257,8 +1314,9 @@
     if (alone) return;
     const text = inputEl.value.trim().slice(0, MAX_LEN);
     if (!text) return;
-    if (send({ t: 'msg', text })) {
-      addMessage(text, true);
+    const id = newId();
+    if (send({ t: 'msg', id, text })) {
+      addMessage(text, true, id);
       inputEl.value = '';
       autoGrow();
     } else {

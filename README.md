@@ -48,11 +48,13 @@ Sounds are **off by default**. Tap **🔕 Sounds: Off** to turn them on. The swi
 
 Tap **🔥 1-and-done** at the top of the chat to turn it on. Either person can switch it on or off, and it applies to both devices.
 
-- When it's on, only the latest message stays on screen. Once you've read a newer message, the older ones erase themselves about a second later.
-- A message only counts as read when it's actually on your screen with Peyak open, so **nothing disappears before you've seen it**. If two messages arrive while you're away, both wait for you.
-- Messages you send count as read on your own screen right away. On the other person's screen, they stay until that person reads a newer one.
-- Files aren't affected, so they never vanish before someone saves them. They're still erased when the chat ends.
-- Turning it on also clears older messages you've already read.
+When it's on, **messages and files erase themselves from both screens once the person they were sent to has moved on**:
+
+- **Your messages** stay on your screen until the other person has seen them *and* read something newer. Then they vanish from both screens.
+- **Their messages** vanish from both screens once you've seen them and read something newer. Sending a reply counts, because you've obviously read your own message.
+- **A message only counts as seen when it's actually on screen with Peyak open.** Nothing disappears before the person it was meant for has seen it. Messages that arrive while someone is away wait for them.
+- **Files are erased too.** A file is never erased while it's still arriving. After it finishes, it stays until something newer is read, so there's time to tap **Download**. **Save any file you want to keep before moving on.**
+- Turning 1-and-done off keeps everything until the chat ends.
 
 ## Chat timer
 
