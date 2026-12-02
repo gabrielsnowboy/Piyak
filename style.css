@@ -232,13 +232,18 @@
   .file.failed .file-meta { color: #ffb4b6; opacity: 1; }
 
   .drop-overlay {
-    position: fixed; inset: 0; display: none;
-    background: rgba(15,17,21,.85);
-    border: 3px dashed var(--accent);
-    color: var(--text); font-size: 20px; font-weight: 600;
-    place-items: center; z-index: 10;
+    position: fixed; inset: 10px; display: none; z-index: 10;
+    background: rgba(15,17,21,.88);
+    border: 3px dashed var(--accent); border-radius: 18px;
+    place-items: center; pointer-events: none;
   }
   .drop-overlay.show { display: grid; }
+  .drop-overlay.blocked { border-color: var(--danger); }
+  .drop-box { text-align: center; padding: 20px; }
+  .drop-icon { font-size: 46px; margin-bottom: 8px; }
+  .drop-title { font-size: 22px; font-weight: 700; }
+  .drop-overlay.blocked .drop-title { color: #ff9b9e; }
+  .drop-sub { color: var(--muted); margin-top: 4px; }
 
   .ended-icon { font-size: 44px; text-align: center; }
   .toast {
@@ -303,3 +308,22 @@
   .dialog-actions { display: flex; flex-direction: column; gap: 8px; }
   .btn-danger-solid { background: var(--danger); color: #fff; }
   .btn-danger-solid:hover { background: #c93a3f; }
+
+  /* ---------- 1-and-done ---------- */
+  .once-toggle {
+    font: 600 12.5px/1 system-ui, sans-serif;
+    padding: 6px 10px; border-radius: 999px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--line);
+  }
+  .once-toggle[aria-pressed="true"] { background: #3a1d0c; color: #ffb27a; border-color: #7a3d14; }
+  .once-toggle:disabled { opacity: .6; }
+  .msg.vanishing { opacity: 0; transform: scale(.96); transition: opacity .4s, transform .4s; }
+
+  /* ---------- Sounds toggle ---------- */
+  .sound-toggle {
+    font: 600 12.5px/1 system-ui, sans-serif;
+    padding: 6px 10px; border-radius: 999px;
+    background: var(--bg); color: var(--muted); border: 1px solid var(--line);
+  }
+  .sound-toggle[aria-pressed="true"] { background: #102a45; color: #8cc4ff; border-color: #1f4d80; }
+  .center-self { align-self: center; }

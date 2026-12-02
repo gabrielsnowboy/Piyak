@@ -7,7 +7,7 @@
      The only outside connection allowed is the PeerJS matchmaking server. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src blob:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; manifest-src 'self'; worker-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Peyak — private chat that disappears</title>
+<title>Peyak — The one chat for all private chats</title>
 <meta name="description" content="Connect two devices with a code and chat. When either person leaves, the conversation is gone for both.">
 <meta name="theme-color" content="#0f1115">
 <link rel="manifest" href="manifest.webmanifest">
@@ -79,6 +79,7 @@
           <button class="btn-ghost" id="btn-share-link">Share link</button>
         </div>
         <div class="status" id="host-status"><div class="spinner"></div><span>Getting a code…</span></div>
+        <button type="button" class="sound-toggle center-self" aria-pressed="false" title="Play a sound when they join">🔕 Sounds: Off</button>
       </div>
       <p class="err" id="wait-err"></p>
       <button class="btn-ghost" id="btn-cancel-host">Cancel</button>
@@ -116,6 +117,8 @@
         <option value="240">4 hours</option>
         <option value="1440">24 hours</option>
       </select>
+      <button type="button" class="once-toggle" id="once-toggle" aria-pressed="false" title="Each message erases itself once a newer one has been read">🔥 1-and-done: Off</button>
+      <button type="button" class="sound-toggle" aria-pressed="false" title="Play sounds for new messages, files and people joining or leaving">🔕 Sounds: Off</button>
       <span class="timer-left" id="timer-left">Ends when anyone leaves</span>
     </div>
     <div class="messages" id="messages"></div>
@@ -146,7 +149,13 @@
 
 </div>
 <div class="toast" id="toast"></div>
-<div class="drop-overlay" id="drop-overlay">Drop files to send</div>
+<div class="drop-overlay" id="drop-overlay">
+  <div class="drop-box">
+    <div class="drop-icon">📎</div>
+    <div class="drop-title" id="drop-title">Drop to send</div>
+    <div class="drop-sub" id="drop-sub">Files go straight to the other person’s device</div>
+  </div>
+</div>
 <div class="dialog-wrap" id="dialog" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
     <h2 id="dialog-title"></h2>
