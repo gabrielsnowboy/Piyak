@@ -327,3 +327,125 @@
   }
   .sound-toggle[aria-pressed="true"] { background: #102a45; color: #8cc4ff; border-color: #1f4d80; }
   .center-self { align-self: center; }
+
+  /* =====================================================================
+     Desktop layout (wide screens). Phones and narrow windows are unchanged.
+     ===================================================================== */
+  .desktop-only { display: none; }
+
+  @media (min-width: 900px) {
+    .desktop-only { display: revert; }
+    .app { max-width: none; }
+
+    /* ---- Start screen: brand on the left, actions on the right ---- */
+    #screen-home .center {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 420px;
+      column-gap: 72px;
+      row-gap: 18px;
+      align-content: center;
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 40px 48px;
+    }
+    #screen-home .center > :not(.brand) { grid-column: 2; }
+    #screen-home .brand {
+      grid-column: 1; grid-row: 1 / span 7;
+      align-self: center;
+      text-align: left;
+      margin: 0;
+    }
+    #screen-home .logo { height: 120px; margin: 0 0 20px; }
+    #screen-home .brand h1 { font-size: 52px; letter-spacing: -1px; }
+    #screen-home .brand > p { font-size: 18px; margin-top: 8px; }
+    #screen-home .divider { margin: -6px 0; }
+    #screen-home .note { text-align: left; }
+    .features { list-style: none; padding: 0; margin: 36px 0 0; display: grid; gap: 18px; }
+    .features li { display: flex; gap: 14px; align-items: flex-start; }
+    .features li > span {
+      width: 42px; height: 42px; border-radius: 12px; flex-shrink: 0;
+      display: grid; place-items: center; font-size: 20px;
+      background: var(--panel); border: 1px solid var(--line);
+    }
+    .features b { display: block; font-size: 15px; margin-bottom: 2px; }
+    .features div { color: var(--muted); font-size: 14px; }
+
+    /* ---- Code / joining / ended screens: centred, a bit roomier ---- */
+    #screen-waiting .center, #screen-joining .center, #screen-ended .center {
+      width: 100%; max-width: 520px; margin: 0 auto;
+    }
+    .code-display { font-size: 52px; }
+
+    /* ---- Chat: sidebar + full-width conversation ---- */
+    #screen-chat.active {
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr);
+      grid-template-rows: auto auto 1fr auto auto;
+      grid-template-areas:
+        "head msgs"
+        "bar  msgs"
+        "info msgs"
+        "info typing"
+        "info composer";
+      min-height: 0;
+    }
+    .chat-head, .timer-bar, .side-info { background: var(--panel); border-right: 1px solid var(--line); }
+    .chat-head {
+      grid-area: head;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 12px 12px;
+      padding: 22px 20px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    .head-logo { height: 40px; }
+    .chat-title strong { font-size: 17px; }
+    .safety-chip { font-size: 13px; margin-top: 4px; }
+    .safety-chip b { font-size: 15px; }
+    .chat-head .btn-danger { grid-column: 1 / -1; padding: 10px 12px; }
+
+    .timer-bar {
+      grid-area: bar;
+      flex-direction: column; align-items: stretch; flex-wrap: nowrap;
+      gap: 10px;
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+    }
+    .timer-bar label { font-weight: 600; }
+    .timer-bar select { padding: 8px 10px; }
+    .once-toggle, .sound-toggle { padding: 9px 12px; text-align: left; font-size: 13.5px; }
+    .timer-left { margin-left: 0; }
+
+    .side-info {
+      grid-area: info;
+      padding: 18px 20px;
+      color: var(--muted); font-size: 13.5px;
+      overflow-y: auto;
+    }
+    .side-info h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .side-info ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
+    .side-note { margin: 18px 0 0; font-size: 12.5px; }
+    kbd {
+      font: 600 11.5px/1 ui-monospace, monospace;
+      background: var(--bg); border: 1px solid var(--line); border-bottom-width: 2px;
+      border-radius: 5px; padding: 2px 5px; color: var(--text);
+    }
+
+    .messages { grid-area: msgs; padding: 28px 40px; gap: 8px; }
+    .typing { grid-area: typing; padding: 0 44px 6px; }
+    .composer { grid-area: composer; padding: 14px 40px 18px; gap: 10px; }
+    .composer textarea { font-size: 15.5px; }
+    .msg { max-width: min(62%, 720px); font-size: 15.5px; }
+    .msg.file { min-width: 320px; }
+    .file-preview img, .file-preview video { max-height: 380px; }
+    .sys { max-width: 720px; }
+  }
+
+  @media (min-width: 1400px) {
+    #screen-chat.active { grid-template-columns: 360px minmax(0, 1fr); }
+    .messages { padding: 32px 64px; }
+    .composer { padding: 14px 64px 20px; }
+    .typing { padding: 0 68px 6px; }
+  }

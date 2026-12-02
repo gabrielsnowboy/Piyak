@@ -31,6 +31,12 @@
         <img class="logo" src="icons/logo.png" alt="Peyak logo">
         <h1>Peyak</h1>
         <p>Private two-person chat. No accounts. Nothing saved.</p>
+        <ul class="features desktop-only">
+          <li><span>🔒</span><div><b>End-to-end encrypted</b>Messages and files go straight between your two devices.</div></li>
+          <li><span>🫧</span><div><b>Nothing is saved</b>When the chat ends, every message and file is erased.</div></li>
+          <li><span>🔑</span><div><b>No accounts</b>Share a 6-character code and you’re connected.</div></li>
+          <li><span>📎</span><div><b>Big files welcome</b>Drag and drop files of almost any size.</div></li>
+        </ul>
       </div>
 
       <div class="card">
@@ -120,6 +126,16 @@
       <button type="button" class="once-toggle" id="once-toggle" aria-pressed="false" title="Each message erases itself once a newer one has been read">🔥 1-and-done: Off</button>
       <button type="button" class="sound-toggle" aria-pressed="false" title="Play sounds for new messages, files and people joining or leaving">🔕 Sounds: Off</button>
       <span class="timer-left" id="timer-left">Ends when anyone leaves</span>
+    </div>
+    <div class="side-info desktop-only">
+      <h3>Tips</h3>
+      <ul>
+        <li><kbd>Enter</kbd> sends · <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a new line</li>
+        <li>Drag files anywhere in the window to send them</li>
+        <li>Paste a screenshot straight into the message box</li>
+        <li>Compare the 🔒 safety code with the other person</li>
+      </ul>
+      <p class="side-note">Closing this tab erases the chat on this computer.</p>
     </div>
     <div class="messages" id="messages"></div>
     <div class="typing" id="typing"></div>
