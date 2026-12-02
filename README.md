@@ -2,6 +2,18 @@
 
 Private two-person chat that runs entirely in the browser. You don't need an account, and nothing is saved.
 
+## About the name
+
+**Peyak** means **"one"** in the Eastern Cree language. In syllabics it's written ᐯᔭᒄ, and it's also spelled *peyakw*.
+
+The name reflects how the app works:
+
+- **one** code
+- **one** connection between two people
+- **one** conversation that exists only while you're both in it
+
+When that conversation ends, it's gone.
+
 ## How it works
 
 1. **Person A** taps **Create a code** and gets a 6-character code, for example `K7MPQ4`.
