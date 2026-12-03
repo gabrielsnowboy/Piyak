@@ -128,7 +128,7 @@
         <span class="lock-box" aria-hidden="true"></span>
         🔒 <span id="timer-lock-label">Lock</span>
       </label>
-      <button type="button" class="once-toggle" id="once-toggle" aria-pressed="false" title="Each message erases itself once a newer one has been read">🔥 1-and-done: Off</button>
+      <button type="button" class="once-toggle" id="once-toggle" aria-pressed="false" title="Each message or file disappears from both screens once it has been read and its sender sends another one. Save files you want to keep.">🔥 Read once: Off</button>
       <button type="button" class="sound-toggle" aria-pressed="false" title="Play sounds for new messages, files and people joining or leaving">🔕 Sounds: Off</button>
       <span class="timer-left" id="timer-left">Ends when anyone leaves</span>
     </div>
@@ -150,6 +150,15 @@
       </button>
       <input type="file" id="file-input" multiple hidden>
       <textarea id="msg-input" rows="1" maxlength="2000" placeholder="Type a message…" aria-label="Message" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+      <button class="attach-btn mic-btn" type="button" id="btn-mic" aria-label="Record a voice message" title="Record a voice message">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+      </button>
+      <div class="rec-bar" id="rec-bar" hidden>
+        <button type="button" class="rec-cancel" id="btn-rec-cancel" aria-label="Cancel recording" title="Cancel">✕</button>
+        <span class="rec-dot" aria-hidden="true"></span>
+        <span class="rec-time" id="rec-time">0:00</span>
+        <span class="rec-label">Recording…</span>
+      </div>
       <button class="send-btn" id="btn-send" type="submit" aria-label="Send">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6 3.4 10.1 15 12 3.4 13.9z"/></svg>
       </button>

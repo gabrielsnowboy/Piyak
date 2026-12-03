@@ -309,7 +309,7 @@
   .btn-danger-solid { background: var(--danger); color: #fff; }
   .btn-danger-solid:hover { background: #c93a3f; }
 
-  /* ---------- 1-and-done ---------- */
+  /* ---------- Read once ---------- */
   .once-toggle {
     font: 600 12.5px/1 system-ui, sans-serif;
     padding: 6px 10px; border-radius: 999px;
@@ -475,4 +475,53 @@
   .lock-check input:disabled + .lock-box { opacity: .9; }
   @media (min-width: 900px) {
     .lock-check { padding: 9px 12px 9px 10px; font-size: 13.5px; }
+  }
+
+  /* ---------- Compact notices ---------- */
+  .sys { font-size: 11.5px; padding: 4px 11px; margin: 3px 0; line-height: 1.4; max-width: 92%; }
+  .sys.welcome { color: var(--text); border-color: #2d4a7a; background: #14213a; padding: 6px 12px; }
+  .sys.welcome .safety-line { color: var(--muted); margin-top: 2px; }
+  .sys.welcome .safety-line b { color: var(--text); font-family: ui-monospace, monospace; font-size: 13px; letter-spacing: 1.5px; }
+  .sys.setting { color: var(--muted); background: transparent; }
+  .sys.setting.flash { animation: notice-flash .9s ease-out; }
+  @keyframes notice-flash { from { color: var(--text); border-color: var(--accent); } }
+  @media (min-width: 900px) { .sys { font-size: 12.5px; } }
+
+  /* ---------- Voice messages ---------- */
+  .composer { position: relative; }
+  .composer.recording textarea, .composer.recording #btn-attach { visibility: hidden; }
+  .composer.recording .mic-btn { background: var(--danger); color: #fff; border-color: var(--danger); }
+  .rec-bar {
+    position: absolute; left: 12px; right: 112px; top: 50%; transform: translateY(-50%);
+    height: 44px; display: flex; align-items: center; gap: 10px;
+    background: var(--bg); border: 1px solid #5a2a2d; border-radius: 22px; padding: 0 14px 0 6px;
+    font-size: 15px;
+  }
+  .rec-bar[hidden] { display: none; }
+  .rec-cancel {
+    width: 32px; height: 32px; padding: 0; border-radius: 50%;
+    background: var(--panel-2); color: var(--muted); font-size: 14px; font-weight: 700;
+  }
+  .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: rec-pulse 1s ease-in-out infinite; }
+  @keyframes rec-pulse { 50% { opacity: .25; } }
+  .rec-time { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .rec-label { color: var(--muted); font-size: 13px; margin-left: auto; }
+
+  .msg.voice { min-width: 230px; padding: 9px 12px 6px; }
+  .voice-row { display: flex; align-items: center; gap: 10px; }
+  .voice-play {
+    width: 38px; height: 38px; padding: 0; border-radius: 50%; flex-shrink: 0;
+    background: rgba(255,255,255,.18); color: inherit; font-size: 14px; line-height: 1;
+  }
+  .msg.theirs .voice-play { background: var(--accent); color: #fff; }
+  .voice-track { flex: 1; height: 4px; border-radius: 4px; background: rgba(255,255,255,.2); overflow: hidden; }
+  .voice-fill { height: 100%; width: 0; background: #fff; transition: width .2s linear; }
+  .msg.theirs .voice-fill { background: var(--accent); }
+  .voice-time { font-size: 12px; opacity: .8; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+  .voice-meta { margin-top: 4px; }
+  .msg.voice .progress { margin-top: 6px; }
+  .voice-save { color: inherit; }
+  @media (min-width: 900px) {
+    .rec-bar { left: 40px; right: 152px; }
+    .msg.voice { min-width: 300px; }
   }

@@ -9,6 +9,10 @@
   const TIMEOUT_MS = 30000;                      // no sign of life for this long = they're gone
   const JOIN_TIMEOUT_MS = 20000;
   const MAX_LEN = 2000;
+  const FILE_GRACE_MS = 15000;
+  const MAX_VOICE_MS = 5 * 60 * 1000;            // voice messages: up to 5 minutes
+  const MAX_VOICE_BYTES = 10 * 1024 * 1024;
+  const VOICE_TYPES = /^audio\/(mp4|webm|ogg|mpeg|aac|x-m4a)$/;                   // Read once: files stay at least 15 s after you've seen them
   const CHUNK_BYTES = 64 * 1024;                 // 64 KB pieces on the file channel
   const HIGH_WATER = 8 * 1024 * 1024;            // pause sending when 8 MB is queued (Chrome refuses past 16 MB)…
   const LOW_WATER = 2 * 1024 * 1024;             // …and resume once it drops to 2 MB
@@ -49,7 +53,7 @@
   let leaveWhenDone = false;  // leave automatically once our files finish sending
   let pendingJobs = 0;        // files queued or sending
   let goneRetries = 0;
-  let onceMode = false;       // 1-and-done: older messages erase once a newer one is read
+  let onceMode = false;       // Read once: older messages erase once a newer one is read
   let timerLock = null;       // who locked the timer: 'me', 'them' or null
 
   // ---- Elements ----
@@ -82,6 +86,8 @@
 
   // ---- Wipe everything ----
   function wipeConversation() {
+    cancelRecording();
+    messagesEl.querySelectorAll('.msg.voice').forEach((v) => { if (v._audio) { try { v._audio.pause(); v._audio.removeAttribute('src'); } catch (e) {} v._audio = null; } });
     readObserver.disconnect(); onScreen.clear(); clearTimeout(sweepTimer);
     session++;                                        // stops any file still sending
     outgoing.forEach(o => { o.cancelled = true; if (o.answer) o.answer('cancel'); });
@@ -160,7 +166,10 @@
 
       wipeConversation();
       playSound('join');
-      addSystem('You’re connected. Messages and files are end-to-end encrypted, go straight between your two devices, and aren’t stored anywhere.');
+      welcomeEl = document.createElement('div');
+      welcomeEl.className = 'sys welcome';
+      welcomeEl.textContent = '🔒 Connected · end-to-end encrypted · nothing is stored';
+      messagesEl.appendChild(welcomeEl);
       setupFileChannel(c);
       showSafetyCode(c);
       show('chat');
@@ -232,7 +241,7 @@
         onLockMessage(!!data.locked);
         break;
       case 'leaving-after':
-        addSystem('The other person will leave once their files finish sending.');
+        addSystem('They’ll leave once their files finish sending');
         break;
       case 'busy':
         failToHome('That chat already has two people in it.');
@@ -391,7 +400,7 @@
     if (!(deadline > Date.now()) && timerLock !== 'them') setTimer(10);   // give them time to save the files
     leaveWhenDone = true;
     send({ t: 'leaving-after' });
-    addSystem('You’ll leave automatically once your files finish sending. Keep Piyak open until then.');
+    addSystem('You’ll leave once your files finish sending — keep Piyak open');
     $('btn-leave').textContent = 'Leaving after send…';
     checkLeaveWhenDone();
   }
@@ -438,7 +447,8 @@
     $('timer-lock').disabled = true;
     $('once-toggle').disabled = true;
     inputEl.disabled = true; inputEl.placeholder = 'The other person left';
-    $('btn-attach').disabled = true; $('btn-send').disabled = true;
+    $('btn-attach').disabled = true; $('btn-send').disabled = true; $('btn-mic').disabled = true;
+    cancelRecording();
     const el = document.createElement('div');
     el.className = 'sys alone';
     el.textContent = `${title}. You can still read this chat and save any files until ${clockTime(deadline)}. Then everything is erased.`;
@@ -452,9 +462,9 @@
     $('btn-leave').textContent = 'Leave & erase';
     const sel = $('timer-select'); sel.disabled = false; sel.value = '0';
     updateLockUi();
-    const once = $('once-toggle'); once.disabled = false; once.setAttribute('aria-pressed', 'false'); once.textContent = '🔥 1-and-done: Off';
+    const once = $('once-toggle'); once.disabled = false; once.setAttribute('aria-pressed', 'false'); once.textContent = '🔥 Read once: Off';
     inputEl.disabled = false; inputEl.placeholder = window.matchMedia('(pointer: fine)').matches ? 'Type a message or drop files here…' : 'Type a message…';
-    $('btn-attach').disabled = false; $('btn-send').disabled = false;
+    $('btn-attach').disabled = false; $('btn-send').disabled = false; $('btn-mic').disabled = false;
     updateTimerText();
   }
 
@@ -481,9 +491,7 @@
     timerLock = on ? 'me' : null;
     send({ t: 'timer-lock', locked: on });
     updateLockUi();
-    addSystem(on
-      ? `You locked the timer${deadline ? ' at ' + optionLabel(timerOption) : ' (Off)'}. Only you can change it now.`
-      : 'You unlocked the timer. Either of you can change it again.');
+    addSetting('lock', on ? '🔒 You locked the timer' : '🔓 You unlocked the timer');
   }
 
   function onLockMessage(locked) {
@@ -491,15 +499,15 @@
       if (timerLock === 'me') {
         // Both tapped Lock at the same moment — the person who created the code keeps it
         if (role === 'host') { send({ t: 'timer-lock', locked: true }); resendTimerState(); return; }
-        addSystem('You both tried to lock the timer at once — the other person’s lock wins.');
+
       }
       timerLock = 'them';
       updateLockUi();
-      addSystem(`The other person locked the timer${deadline ? ' at ' + optionLabel(timerOption) : ' (Off)'}. Only they can change it.`);
+      addSetting('lock', '🔒 They locked the timer');
     } else if (timerLock === 'them') {
       timerLock = null;
       updateLockUi();
-      addSystem('The other person unlocked the timer. Either of you can change it again.');
+      addSetting('lock', '🔓 They unlocked the timer');
     }
   }
 
@@ -529,10 +537,10 @@
     updateTimerText();
     updateLockUi();
     if (quiet) return;
-    const who = mine ? 'You' : 'The other person';
-    addSystem(deadline
-      ? `${who} set a ${optionLabel(min)} timer. This chat stays open until ${clockTime(deadline)} even if someone leaves, then it’s erased on both devices.`
-      : `${who} turned the timer off. The chat ends for both of you when anyone leaves.`);
+    const who = mine ? 'You' : 'They';
+    addSetting('timer', deadline
+      ? `⏱ ${who} set a ${optionLabel(min)} timer · closes ${clockTime(deadline)}`
+      : `⏱ ${who} turned the timer off`);
   }
 
   function updateTimerText() {
@@ -610,12 +618,12 @@
       const pretty = digits.slice(0, 3) + ' ' + digits.slice(3);
       if (!connected) return;
       $('safety-code').textContent = pretty;
-      const el = document.createElement('div');
-      el.className = 'sys safety';
-      el.append('🔒 Safety code ');
-      const b2 = document.createElement('b'); b2.textContent = pretty; el.appendChild(b2);
-      el.append(' — check that the other person sees the same number. If it’s different, leave right away.');
-      messagesEl.appendChild(el);
+      const line = document.createElement('div');
+      line.className = 'safety-line';
+      line.append('Safety code ');
+      const b2 = document.createElement('b'); b2.textContent = pretty; line.appendChild(b2);
+      line.append(' — the other person should see the same number');
+      (welcomeEl && welcomeEl.isConnected ? welcomeEl : messagesEl).appendChild(line);
     } catch (e) { /* safety code is optional */ }
   }
 
@@ -632,6 +640,7 @@
     const el = document.createElement('div');
     el.className = 'msg text ' + (mine ? 'mine' : 'theirs');
     if (id) el.dataset.mid = id;
+    el.dataset.at = String(Date.now());
     el.dataset.final = '1';
     el.textContent = text;              // textContent = no HTML injection
     const t = document.createElement('time');
@@ -693,7 +702,7 @@
     if (soundOn) { lastSoundAt.message = 0; playSound('message'); }   // quick preview
   }
 
-  // ---- 1-and-done messages ----
+  // ---- Read once ----
   // A message counts as "read" once at least 60% of it is on screen while the app is in front.
   // When a newer message has been read, every older read message is erased.
   const onScreen = new Set();
@@ -707,7 +716,9 @@
   function markVisibleAsRead() {
     if (document.visibilityState !== 'visible') return;
     let changed = false;
-    onScreen.forEach((el) => { if (!el.dataset.seen) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); changed = true; } });
+    onScreen.forEach((el) => {
+      if (el.dataset.voice && el.classList.contains('theirs') && !el.dataset.played) return;   // voice counts once played
+      if (!el.dataset.seen) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); changed = true; } });
     if (changed) scheduleSweep();
   }
   document.addEventListener('visibilitychange', markVisibleAsRead);
@@ -719,26 +730,24 @@
     sweepTimer = setTimeout(sweep, 1000);   // a moment to notice the new message first
   }
 
-  // Rule: a message (text or file) is erased once the person it was SENT TO has seen it
-  // and has also seen something newer. That person's device erases it and tells the
-  // sender's device to erase its copy too — so my messages only vanish when *they've* moved on.
+  // Rule: a message (text or file) disappears from both screens once
+  //   1) the person it was sent TO has seen it, and
+  //   2) the person who SENT it has sent another message after it.
+  // Each person's messages only make way for their own next message.
+  // The receiving device decides (it knows what was seen) and tells the sender's device.
   function sweep() {
     if (!onceMode) return;
-    const items = [...messagesEl.querySelectorAll('.msg:not(.vanishing)')];
-    let newestSeen = -1;
-    items.forEach((el, i) => { if (el.dataset.seen) newestSeen = i; });
-    for (let i = 0; i < newestSeen; i++) {
-      const el = items[i];
-      if (!el.classList.contains('theirs')) continue;   // my own messages wait for the other person
+    const theirs = [...messagesEl.querySelectorAll('.msg.theirs:not(.vanishing)')];
+    for (let i = 0; i < theirs.length; i++) {
+      const el = theirs[i];
       if (!el.dataset.seen) continue;                   // never erase something you haven't seen
       if (!el.dataset.final) continue;                  // never erase a file that's still arriving
-      // something newer must have been seen at the same time or after this one
-      const t = Number(el.dataset.seenAt) || 0;
-      let movedOn = false;
-      for (let j = i + 1; j < items.length; j++) {
-        if (items[j].dataset.seen && (Number(items[j].dataset.seenAt) || 0) >= t) { movedOn = true; break; }
+      if (i === theirs.length - 1) continue;            // they haven't sent anything after it
+      // Files stay at least FILE_GRACE_MS after you've seen them finished, so there's time to save them
+      if (el.classList.contains('file') && !el.dataset.voice) {
+        const wait = (Number(el.dataset.seenAt) || 0) + FILE_GRACE_MS - Date.now();
+        if (wait > 0) { setTimeout(scheduleSweep, wait); continue; }
       }
-      if (!movedOn) continue;
       eraseItem(el);
       if (el.dataset.mid) send({ t: 'erase', id: el.dataset.mid });
     }
@@ -763,6 +772,8 @@
 
   function eraseItem(el) {
     if (el.classList.contains('vanishing')) return;
+    if (el._audio) { try { el._audio.pause(); el._audio.removeAttribute('src'); el._audio.load(); } catch (e) {} el._audio = null; }
+    if (el._url) { try { URL.revokeObjectURL(el._url); } catch (e) {} objectUrls = objectUrls.filter((u) => u !== el._url); el._url = null; }
     el.classList.add('vanishing');
     readObserver.unobserve(el); onScreen.delete(el);
     // free any file this bubble was holding
@@ -785,12 +796,29 @@
     onceMode = on;
     const btn = $('once-toggle');
     btn.setAttribute('aria-pressed', String(on));
-    btn.textContent = on ? '🔥 1-and-done: On' : '🔥 1-and-done: Off';
-    const who = mine ? 'You' : 'The other person';
-    addSystem(on
-      ? `${who} turned on 1-and-done. Messages and files erase themselves from both screens once the person they were sent to has read something newer. Save any file you want to keep before moving on.`
-      : `${who} turned off 1-and-done. Messages stay until the chat ends.`);
+    btn.textContent = on ? '🔥 Read once: On' : '🔥 Read once: Off';
+    const who = mine ? 'You' : 'They';
+    addSetting('once', on ? `🔥 ${who} turned on Read once` : `🔥 ${who} turned off Read once`);
     if (on) { markVisibleAsRead(); scheduleSweep(); }
+  }
+
+  // Setting changes (timer, lock, Read once) are gathered into ONE short line.
+  // Changes in a row update that line instead of adding new ones; a new line only starts
+  // after someone sends a message.
+  let welcomeEl = null;
+  function addSetting(key, text) {
+    let el = messagesEl.lastElementChild;
+    if (!el || !el.classList.contains('setting')) {
+      el = document.createElement('div');
+      el.className = 'sys setting';
+      el._parts = new Map();
+      messagesEl.appendChild(el);
+    }
+    el._parts.delete(key);          // move the newest change to the end
+    el._parts.set(key, text);
+    el.textContent = [...el._parts.values()].join(' · ');
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+    if (isNearBottom()) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
   function addSystem(text) {
@@ -828,10 +856,12 @@
   }
 
   // Build a file bubble; returns handles to update it
-  function addFileBubble({ id, name, size, mime, mine }) {
+  function addFileBubble({ id, name, size, mime, mine, voice, dur }) {
+    if (voice) return addVoiceBubble({ id, size, mine, dur });
     const el = document.createElement('div');
     el.className = 'msg file ' + (mine ? 'mine' : 'theirs');
     if (id) el.dataset.mid = id;
+    el.dataset.at = String(Date.now());
     if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }
 
     const row = document.createElement('div'); row.className = 'file-row';
@@ -854,6 +884,7 @@
     messagesEl.appendChild(el);
     if (stick || mine) messagesEl.scrollTop = messagesEl.scrollHeight;
     readObserver.observe(el);
+    scheduleSweep();
     return { el, meta, actions, bar, fill, preview, size };
   }
 
@@ -876,7 +907,174 @@
   }
 
   // Show download button + preview once a file is complete (both sides)
+  // ---- Recording voice messages ----
+  // The microphone is only on while you record; it's switched off the moment you stop or cancel.
+  let rec = null;
+  async function startRecording() {
+    if (!connected || alone || rec) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast('Voice messages aren’t supported in this browser'); return;
+    }
+    rec = { starting: true };
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      rec = null;
+      toast(e && e.name === 'NotAllowedError' ? 'Microphone blocked — allow it in your browser settings' : 'No microphone found');
+      return;
+    }
+    if (!rec || !connected || alone) { stream.getTracks().forEach((t) => t.stop()); rec = null; return; }
+    // MP4/AAC plays on every phone; fall back to WebM/Opus where MP4 recording isn't available
+    const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+    const type = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+    let mr;
+    try { mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 48000 } : undefined); }
+    catch (e) { stream.getTracks().forEach((t) => t.stop()); rec = null; toast('Couldn’t start recording'); return; }
+    const r = { mr, stream, chunks: [], t0: Date.now(), sendIt: false, session };
+    rec = r;
+    mr.ondataavailable = (e) => { if (e.data && e.data.size && r.chunks) r.chunks.push(e.data); };
+    mr.onstop = () => finishRecording(r);
+    mr.start(250);
+    $('composer').classList.add('recording');
+    $('rec-bar').hidden = false;
+    $('btn-mic').setAttribute('aria-label', 'Stop and send'); $('btn-mic').title = 'Stop and send';
+    $('rec-time').textContent = '0:00';
+    r.tick = setInterval(() => {
+      const ms = Date.now() - r.t0;
+      $('rec-time').textContent = fmtDur(ms);
+      if (ms >= MAX_VOICE_MS) stopRecording(true);
+    }, 250);
+  }
+
+  function stopRecording(sendIt) {
+    const r = rec;
+    rec = null;
+    if (!r || r.starting) return;
+    r.sendIt = sendIt;
+    r.dur = Date.now() - r.t0;
+    clearInterval(r.tick);
+    try { if (r.mr.state !== 'inactive') r.mr.stop(); } catch (e) {}
+    r.stream.getTracks().forEach((t) => t.stop());     // microphone off
+    $('composer').classList.remove('recording');
+    $('rec-bar').hidden = true;
+    $('btn-mic').setAttribute('aria-label', 'Record a voice message'); $('btn-mic').title = 'Record a voice message';
+  }
+
+  function cancelRecording() { if (rec) stopRecording(false); }
+
+  function finishRecording(r) {
+    const chunks = r.chunks; r.chunks = null;
+    if (!r.sendIt || r.session !== session || !connected) return;
+    if (r.dur < 700) { toast('Too short — tap the mic, talk, then tap it again to send'); return; }
+    const type = (r.mr.mimeType || 'audio/webm').split(';')[0];
+    const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+    const blob = new Blob(chunks, { type });
+    if (blob.size > MAX_VOICE_BYTES) { toast('Voice message too long'); return; }
+    queueFiles([new File([blob], 'Voice message.' + ext, { type })], { voice: true, dur: r.dur });
+  }
+
+  // ---- Voice message bubble: ▶  ───────  0:12 ----
+  function fmtDur(ms) {
+    const sec = Math.max(0, Math.round(ms / 1000));
+    return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+  }
+
+  function addVoiceBubble({ id, size, mine, dur }) {
+    const el = document.createElement('div');
+    el.className = 'msg file voice ' + (mine ? 'mine' : 'theirs');
+    el.dataset.voice = '1';
+    if (id) el.dataset.mid = id;
+    el.dataset.at = String(Date.now());
+    if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }
+
+    const row = document.createElement('div'); row.className = 'voice-row';
+    const play = document.createElement('button');
+    play.type = 'button'; play.className = 'voice-play'; play.disabled = true;
+    play.setAttribute('aria-label', 'Play voice message'); play.textContent = '▶';
+    const track = document.createElement('div'); track.className = 'voice-track';
+    const fill = document.createElement('div'); fill.className = 'voice-fill'; track.appendChild(fill);
+    const time = document.createElement('span'); time.className = 'voice-time'; time.textContent = dur ? fmtDur(dur) : '…';
+    row.append(play, track, time);
+
+    const meta = document.createElement('div'); meta.className = 'file-meta voice-meta';
+    meta.textContent = mine ? 'Sending…' : 'Receiving…';
+    const actions = document.createElement('div'); actions.className = 'file-actions'; actions.hidden = true;
+    const bar = document.createElement('div'); bar.className = 'progress';
+    const barFill = document.createElement('div'); bar.appendChild(barFill);
+    const preview = document.createElement('div'); preview.hidden = true;
+    const t = document.createElement('time'); t.textContent = '🎤 ' + timeNow();
+
+    el.append(row, bar, meta, actions, preview, t);
+    const stick = isNearBottom();
+    messagesEl.appendChild(el);
+    if (stick || mine) messagesEl.scrollTop = messagesEl.scrollHeight;
+    readObserver.observe(el);
+    scheduleSweep();
+    return { el, meta, actions, bar, fill: barFill, preview, size, voice: true, dur, play, track, vfill: fill, vtime: time };
+  }
+
+  function finishVoiceUi(ui, blobParts, mime, mine) {
+    const blob = new Blob(blobParts, { type: VOICE_TYPES.test(mime) ? mime : 'audio/webm' });
+    const url = URL.createObjectURL(blob);
+    objectUrls.push(url);
+    ui.el._url = url;
+    ui.bar.remove();
+    ui.meta.remove();
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    audio.src = url;
+    ui.el._audio = audio;
+    const total = () => (ui.dur ? ui.dur / 1000 : (Number.isFinite(audio.duration) ? audio.duration : 0));
+    ui.play.disabled = false;
+
+    const markHeard = () => {
+      if (mine || ui.el.dataset.played) return;
+      ui.el.dataset.played = '1';
+      ui.el.dataset.seen = '1';
+      ui.el.dataset.seenAt = String(Date.now());
+      ui.el.classList.add('heard');
+      scheduleSweep();
+    };
+    ui.play.addEventListener('click', () => {
+      if (audio.paused) {
+        messagesEl.querySelectorAll('.msg.voice').forEach((v) => { if (v._audio && v._audio !== audio) v._audio.pause(); });
+        audio.play().catch(() => toast('Couldn’t play this voice message'));
+      } else audio.pause();
+    });
+    audio.addEventListener('play', () => { ui.play.textContent = '❚❚'; ui.play.setAttribute('aria-label', 'Pause'); });
+    audio.addEventListener('pause', () => { ui.play.textContent = '▶'; ui.play.setAttribute('aria-label', 'Play voice message'); });
+    audio.addEventListener('timeupdate', () => {
+      const d = total();
+      const pct = d ? Math.min(1, audio.currentTime / d) : 0;
+      ui.vfill.style.width = (pct * 100).toFixed(1) + '%';
+      ui.vtime.textContent = fmtDur(audio.currentTime * 1000);
+      if (pct >= 0.9) markHeard();
+    });
+    audio.addEventListener('ended', () => {
+      ui.vfill.style.width = '100%';
+      ui.vtime.textContent = fmtDur(total() * 1000);
+      markHeard();
+      setTimeout(() => { ui.vfill.style.width = '0%'; }, 600);
+    });
+    audio.addEventListener('error', () => {
+      // This device can't play that audio format — offer the file instead
+      ui.play.disabled = true;
+      ui.vtime.textContent = '';
+      const note = document.createElement('div');
+      note.className = 'file-meta';
+      note.append('Can’t play here · ');
+      const a = document.createElement('a');
+      a.href = url; a.download = 'Voice message.' + (mime.includes('mp4') ? 'm4a' : mime.split('/')[1] || 'audio');
+      a.className = 'voice-save'; a.textContent = 'Save it';
+      note.appendChild(a);
+      ui.el.insertBefore(note, ui.el.lastElementChild);
+    });
+    fileBecameFinal(ui.el);
+  }
+
   function finishFileUi(ui, blobParts, name, mime, mine) {
+    if (ui.voice) { finishVoiceUi(ui, blobParts, mime, mine); return; }
     const previewable = PREVIEW_TYPES.test(mime);
     // Non-preview files are stored as generic data so the browser always downloads them
     // instead of opening them inside the app.
@@ -977,6 +1175,7 @@
     return (sec / 3600).toFixed(1) + ' h left';
   }
   function trackProgress(ui, done, force) {
+    if (ui.voice) { setProgress(ui, done); return; }
     const now = performance.now();
     if (!ui.t0) { ui.t0 = now; ui.lastUi = 0; }
     if (!force && now - ui.lastUi < 200) return;
@@ -1038,7 +1237,7 @@
   }
 
   // ================= Sending =================
-  function queueFiles(fileList) {
+  function queueFiles(fileList, opts = {}) {
     if (!connected) { toast('Not connected'); return; }
     for (const file of fileList) {
       if (file.size > MAX_STREAM_BYTES) {
@@ -1046,13 +1245,14 @@
         continue;
       }
       const id = newId();
-      const mime = (file.type || 'application/octet-stream').slice(0, 100);
-      const ui = addFileBubble({ id, name: file.name, size: file.size, mime, mine: true });
-      ui.meta.textContent = formatSize(file.size) + ' · Waiting…';
-      const job = { cancelled: false, started: false, answer: null, ui };
+      const mime = (file.type || 'application/octet-stream').split(';')[0].trim().slice(0, 100);
+      const voice = !!opts.voice;
+      const ui = addFileBubble({ id, name: file.name, size: file.size, mime, mine: true, voice, dur: opts.dur });
+      if (!voice) ui.meta.textContent = formatSize(file.size) + ' · Waiting…';
+      const job = { cancelled: false, started: false, answer: null, ui, voice, dur: Math.round(opts.dur || 0) };
       outgoing.set(id, job);
 
-      addButton(ui, 'Cancel', () => {
+      if (!voice) addButton(ui, 'Cancel', () => {
         if (job.cancelled) return;
         job.cancelled = true;
         send({ t: 'file-cancel', id });
@@ -1091,7 +1291,9 @@
       await fileChannelReady();
       if (!live()) return;
       sendingNow = true; updateWakeLock();
-      fileCh.send(JSON.stringify({ t: 'start', id, name, size: file.size, mime }));
+      fileCh.send(JSON.stringify(job.voice
+        ? { t: 'start', id, name, size: file.size, mime, voice: true, dur: job.dur }
+        : { t: 'start', id, name, size: file.size, mime }));
       job.started = true;
       ui.t0 = 0;
       trackProgress(ui, 0, true);
@@ -1260,12 +1462,14 @@
         return;
       }
       const name = safeName(m.name);
-      const mime = typeof m.mime === 'string' ? m.mime.slice(0, 100).toLowerCase() : 'application/octet-stream';
+      const mime = typeof m.mime === 'string' ? m.mime.split(';')[0].trim().slice(0, 100).toLowerCase() : 'application/octet-stream';
+      const voice = m.voice === true && VOICE_TYPES.test(mime) && size <= MAX_VOICE_BYTES;
+      const dur = Math.min(MAX_VOICE_MS + 5000, Math.max(0, Number(m.dur) || 0));
       clearTyping();
-      const ui = addFileBubble({ id: m.id, name, size, mime, mine: false });
+      const ui = addFileBubble({ id: m.id, name, size, mime, mine: false, voice, dur });
       entry = { id: m.id, name, size, mime, ui, accepted: true, mode: 'memory', stream: null };
-      addButton(ui, 'Stop', () => stopReceivingId(m.id));
-      playSound('file');
+      if (voice) playSound('message');
+      else { addButton(ui, 'Stop', () => stopReceivingId(m.id)); playSound('file'); }
     }
     incoming.delete(m.id);
     rx = Object.assign(entry, { received: 0, parts: entry.mode === 'memory' ? [] : null, dropped: false });
@@ -1339,6 +1543,8 @@
   $('btn-cancel-host').addEventListener('click', () => failToHome(''));
   $('btn-cancel-join').addEventListener('click', () => failToHome(''));
   $('btn-leave').addEventListener('click', leave);
+  $('btn-mic').addEventListener('click', () => { if (rec) stopRecording(true); else startRecording(); });
+  $('btn-rec-cancel').addEventListener('click', () => cancelRecording());
   document.querySelectorAll('.sound-toggle').forEach((b) => b.addEventListener('click', () => setSound(!soundOn)));
   $('once-toggle').addEventListener('click', () => { if (connected) setOnce(!onceMode); });
   $('timer-lock').addEventListener('change', (e) => {
@@ -1371,6 +1577,7 @@
   $('composer').addEventListener('submit', (e) => {
     e.preventDefault();
     if (alone) return;
+    if (rec) { stopRecording(true); return; }
     const text = inputEl.value.trim().slice(0, MAX_LEN);
     if (!text) return;
     const id = newId();
