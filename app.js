@@ -2063,13 +2063,31 @@
   // =====================================================================
   //  UI events
   // =====================================================================
-  const peopleSelect = $('people-select');
-  peopleSelect.addEventListener('change', () => {
-    const group = Number(peopleSelect.value) > 2;
-    $('host-name').hidden = !group;
+  // ---- "Who's chatting?" switch + group size stepper ----
+  let groupSize = 4;
+  function setMode(mode) {
+    const group = mode === 'group';
+    document.querySelectorAll('.mode-opt').forEach((b) => {
+      const on = b.dataset.mode === mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    $('group-options').hidden = !group;
+    $('people-select').value = group ? String(groupSize) : '2';
     $('btn-start').textContent = group ? 'Create a group code' : 'Create a code';
     if (group) setTimeout(() => $('host-name').focus(), 30);
-  });
+  }
+  function setSize(n) {
+    groupSize = Math.min(MAX_GROUP, Math.max(3, n));
+    $('size-value').textContent = String(groupSize);
+    $('size-minus').disabled = groupSize <= 3;
+    $('size-plus').disabled = groupSize >= MAX_GROUP;
+    if (!$('group-options').hidden) $('people-select').value = String(groupSize);
+  }
+  document.querySelectorAll('.mode-opt').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('size-minus').addEventListener('click', () => setSize(groupSize - 1));
+  $('size-plus').addEventListener('click', () => setSize(groupSize + 1));
+  setSize(groupSize);
   $('btn-start').addEventListener('click', () => { $('home-err').textContent = ''; startHost(); });
 
   const joinInput = $('join-code');

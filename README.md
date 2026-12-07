@@ -29,7 +29,7 @@ When that conversation ends, it's gone.
 
 ## Group chats
 
-Under **Start a chat**, choose **Who's chatting?** and pick a group of **up to 3–8 people** (including you), then enter your name.
+Under **Start a chat**, choose **Who's chatting?**: **One chat** for a private 1-to-1, or **Group**. For a group, use **−** and **+** to set the limit (**3–8 people**, including you) and enter your name.
 
 - **You approve everyone.** People type the code, enter their name and ask to join. You see **"Sam wants to join"** with their **safety code** and tap **Let in** or **Deny**. Ask them to read out the code on their screen; if it matches, it's really them.
 - **The limit is enforced.** Once the group is full, the code stops letting anyone else in. If someone leaves, their seat frees up, but you still approve whoever takes it.

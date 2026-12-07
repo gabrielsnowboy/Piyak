@@ -17,9 +17,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Piyak">
-<link rel="stylesheet" href="style.css">
-<script src="peerjs.min.js" defer></script>
-<script src="app.js" defer></script>
+<link rel="stylesheet" href="style.css?v=20261207b">
+<script src="peerjs.min.js?v=1.5.4" defer></script>
+<script src="app.js?v=20261207b" defer></script>
 </head>
 <body>
 <div class="app">
@@ -42,17 +42,28 @@
       <div class="card">
         <h2>Start a chat</h2>
         <p>Get a code and give it to the people you want to chat with.</p>
-        <label class="field-label" for="people-select">Who’s chatting?</label>
-        <select id="people-select" class="people-select">
-          <option value="2">Just the two of us</option>
-          <option value="3">Group · up to 3 people</option>
-          <option value="4">Group · up to 4 people</option>
-          <option value="5">Group · up to 5 people</option>
-          <option value="6">Group · up to 6 people</option>
-          <option value="7">Group · up to 7 people</option>
-          <option value="8">Group · up to 8 people</option>
-        </select>
-        <input id="host-name" class="name-input" maxlength="24" placeholder="Your name (shown to the group)" autocomplete="off" spellcheck="false" hidden>
+        <div class="field-label" id="mode-label">Who’s chatting?</div>
+        <div class="mode-switch" role="radiogroup" aria-labelledby="mode-label">
+          <button type="button" class="mode-opt active" data-mode="pair" role="radio" aria-checked="true">
+            <span class="mode-icon" aria-hidden="true">👤</span><span class="mode-text"><b>One chat</b><small>Private 1-to-1</small></span>
+          </button>
+          <button type="button" class="mode-opt" data-mode="group" role="radio" aria-checked="false">
+            <span class="mode-icon" aria-hidden="true">👥</span><span class="mode-text"><b>Group</b><small>Up to 8 people</small></span>
+          </button>
+        </div>
+        <div class="group-options" id="group-options" hidden>
+          <div class="size-row">
+            <span>Up to</span>
+            <div class="stepper">
+              <button type="button" id="size-minus" aria-label="Fewer people">−</button>
+              <output id="size-value" aria-live="polite">4</output>
+              <button type="button" id="size-plus" aria-label="More people">+</button>
+            </div>
+            <span>people, including you</span>
+          </div>
+          <input id="host-name" class="name-input" maxlength="24" placeholder="Your name (shown to the group)" autocomplete="off" spellcheck="false">
+        </div>
+        <input type="hidden" id="people-select" value="2">
         <button class="btn-primary" id="btn-start">Create a code</button>
       </div>
 
@@ -139,7 +150,8 @@
     </div>
     <div class="timer-bar">
       <label for="timer-select">⏱ Chat timer</label>
-      <select id="timer-select" aria-label="Chat timer">
+      <span class="select-wrap">
+        <select id="timer-select" aria-label="Chat timer">
         <option value="0">Off</option>
         <option value="10">10 min</option>
         <option value="30">30 min</option>
@@ -147,6 +159,7 @@
         <option value="240">4 hours</option>
         <option value="1440">24 hours</option>
       </select>
+      </span>
       <label class="lock-check" id="lock-wrap" title="Lock the timer so only you can change it">
         <input type="checkbox" id="timer-lock">
         <span class="lock-box" aria-hidden="true"></span>
