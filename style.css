@@ -525,3 +525,65 @@
     .rec-bar { left: 40px; right: 152px; }
     .msg.voice { min-width: 300px; }
   }
+
+  /* ---------- Group chats ---------- */
+  .field-label { font-size: 13px; color: var(--muted); margin-bottom: -6px; }
+  .people-select, .name-input {
+    font: inherit; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+    padding: 11px 12px; width: 100%;
+  }
+  .people-select:focus, .name-input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  .name-form { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .name-form p { margin: 0; color: var(--muted); font-size: 14px; text-align: center; }
+
+  .group-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line);
+    font-size: 13px; color: var(--muted);
+  }
+  .group-bar[hidden] { display: none; }
+  .group-code b { color: var(--text); font-family: ui-monospace, monospace; font-size: 15px; letter-spacing: 2px; margin-left: 4px; }
+  .pill-btn {
+    font: 600 12.5px/1 system-ui, sans-serif;
+    padding: 6px 10px; border-radius: 999px;
+    background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  }
+  #btn-members { margin-left: auto; }
+  .group-full { color: #ffcf8a; font-weight: 600; }
+
+  .msg-from { font-size: 12px; font-weight: 700; margin-bottom: 2px; }
+  .msg.file .msg-from { margin: 0 0 6px 2px; }
+
+  .sys.join-request {
+    color: var(--text); background: #14213a; border-color: #2d4a7a;
+    padding: 10px 14px; font-size: 13.5px; border-radius: 14px;
+    display: flex; flex-direction: column; gap: 6px; align-items: center;
+  }
+  .join-code-line { color: var(--muted); font-size: 12.5px; }
+  .join-actions { display: flex; gap: 8px; }
+  .join-actions button { padding: 8px 16px; font-size: 14px; }
+
+  #dialog-body:empty { display: none; }
+  .member-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; max-height: 50vh; overflow-y: auto; }
+  .member-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 10px; background: var(--panel-2);
+  }
+  .member-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .member-code { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; }
+  .member-remove { background: #3a1517 !important; color: #ff9b9e; }
+
+  @media (min-width: 900px) {
+    #screen-chat.active {
+      grid-template-rows: auto auto auto 1fr auto auto;
+      grid-template-areas:
+        "head  msgs"
+        "group msgs"
+        "bar   msgs"
+        "info  msgs"
+        "info  typing"
+        "info  composer";
+    }
+    .group-bar { grid-area: group; border-right: 1px solid var(--line); padding: 14px 20px; }
+  }

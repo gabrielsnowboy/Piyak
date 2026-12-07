@@ -1,60 +1,74 @@
 (() => {
   'use strict';
 
+  // =====================================================================
+  //  Piyak — private chat, 2 people or a group (up to 8)
+  //
+  //  How groups work: the creator's device is the hub. Every member has
+  //  one direct, end-to-end encrypted connection to the creator, and the
+  //  creator's device passes messages and files on to everyone else.
+  //  No server ever sees or stores a message.
+  // =====================================================================
+
   // ---- Settings ----
-  const ID_PREFIX = 'piyak-v1-';          // keeps codes from clashing with other PeerJS apps
+  const ID_PREFIX = 'piyak-v2-';          // v2 = group-capable protocol (older versions can't join)
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
   const CODE_LEN = 6;
-  const HEARTBEAT_MS = 2000;                     // how often we ping the other side
-  const TIMEOUT_MS = 30000;                      // no sign of life for this long = they're gone
-  const JOIN_TIMEOUT_MS = 20000;
+  const HEARTBEAT_MS = 2000;                     // how often we ping
+  const TIMEOUT_MS = 30000;                      // no sign of life for this long = gone
+  const JOIN_TIMEOUT_MS = 20000;                 // to reach the creator
+  const APPROVAL_TIMEOUT_MS = 3 * 60 * 1000;     // waiting to be let in
   const MAX_LEN = 2000;
-  const FILE_GRACE_MS = 15000;
+  const MAX_NAME = 24;
+  const MAX_GROUP = 8;
+  const FILE_GRACE_MS = 15000;                   // Read once: files stay at least 15 s after you've seen them
   const MAX_VOICE_MS = 5 * 60 * 1000;            // voice messages: up to 5 minutes
   const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-  const VOICE_TYPES = /^audio\/(mp4|webm|ogg|mpeg|aac|x-m4a)$/;                   // Read once: files stay at least 15 s after you've seen them
+  const VOICE_TYPES = /^audio\/(mp4|webm|ogg|mpeg|aac|x-m4a)$/;
   const CHUNK_BYTES = 64 * 1024;                 // 64 KB pieces on the file channel
   const HIGH_WATER = 8 * 1024 * 1024;            // pause sending when 8 MB is queued (Chrome refuses past 16 MB)…
   const LOW_WATER = 2 * 1024 * 1024;             // …and resume once it drops to 2 MB
-  const ASK_BYTES = 50 * 1024 * 1024;            // files bigger than this must be accepted first
-  const MAX_MEMORY_BYTES = 1024 * 1024 * 1024;   // largest file kept in memory (browsers that can't save directly)
-  const MAX_STREAM_BYTES = 100 * 1024 * 1024 * 1024; // sanity cap when saving straight to Downloads
+  const ASK_BYTES = 50 * 1024 * 1024;            // 2-person: files bigger than this must be accepted first
+  const MAX_MEMORY_BYTES = 1024 * 1024 * 1024;   // 2-person: largest file kept in memory
+  const MAX_STREAM_BYTES = 100 * 1024 * 1024 * 1024; // 2-person: cap when saving straight to Downloads
+  const GROUP_MAX_FILE = 250 * 1024 * 1024;      // groups: files go through the creator's memory
   const PREVIEW_TYPES = /^(image\/(png|jpeg|gif|webp|bmp|avif)|video\/(mp4|webm|ogg|quicktime)|audio\/(mpeg|mp3|ogg|wav|webm|aac|mp4|x-m4a|flac))$/;
 
   // ---- State (lives only in this tab's memory) ----
   let peer = null;
-  let conn = null;
-  let role = null;          // 'host' | 'guest'
+  let role = null;            // 'host' (creator / hub) | 'guest'
   let code = null;
-  let connected = false;
+  let groupMode = false;
+  let maxPeople = 2;
+  let myId = '';              // my member id in this chat
+  let myName = '';
+  let hostId = '';            // the creator's member id
+  let members = new Map();    // memberId -> { name }
+  let links = new Map();      // connection id -> link (creator: one per member; guest: just the creator)
+  let connected = false;      // the chat is live
   let ended = false;
   let heartbeatTimer = null;
   let joinTimer = null;
-  let lastSeen = 0;
   let typingTimer = null;
   let lastTypingSent = 0;
-
-  // File transfer state (memory only, wiped with the chat)
-  let incoming = new Map();   // id -> offered file waiting to start { name, size, mime, ui, accepted, mode, stream }
-  let outgoing = new Map();   // id -> { cancelled, ui }
   let objectUrls = [];        // blob: URLs to revoke on wipe
-  let sendChain = Promise.resolve(); // send files one after another
   let session = 0;            // bumps on every wipe so old transfers stop
-  let fileCh = null;          // dedicated data channel for file bytes
-  let chunkBytes = 64 * 1024;
-  let rx = null;              // the file currently arriving on fileCh
-  let sendingNow = false;
+  let pendingJobs = 0;        // my files queued or sending
 
-  // Chat timer + "alone" mode
+  // Chat timer + "alone" mode + shared settings (the creator's device keeps the truth)
   let deadline = 0;           // local time (ms) when the chat closes; 0 = no timer
   let timerOption = 0;        // minutes chosen in the menu
   let timerTick = null;
-  let alone = false;          // the other person left, but the timer keeps this chat open
+  let lockBy = '';            // member id of whoever locked the timer ('' = unlocked)
+  let onceMode = false;       // Read once
+  let alone = false;          // the others are gone, but the timer keeps this chat open
   let leaveWhenDone = false;  // leave automatically once our files finish sending
-  let pendingJobs = 0;        // files queued or sending
-  let goneRetries = 0;
-  let onceMode = false;       // Read once: older messages erase once a newer one is read
-  let timerLock = null;       // who locked the timer: 'me', 'them' or null
+  let leaving = false;        // I chose to leave — ignore the connection closing behind me
+
+  // Read once bookkeeping (creator only): who has read what
+  let readMap = new Map();    // message id -> { from, seq, recipients:Set, readers:Set }
+  let lastSeqBy = new Map();  // member id -> seq of their latest message
+  let seqCounter = 0;
 
   // ---- Elements ----
   const $ = (id) => document.getElementById(id);
@@ -71,7 +85,7 @@
     t.textContent = text;
     t.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => t.classList.remove('show'), 1800);
+    toast._t = setTimeout(() => t.classList.remove('show'), 2200);
   }
 
   function makeCode() {
@@ -84,21 +98,46 @@
     return (v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LEN);
   }
 
+  function cleanName(v) {
+    return String(v || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
+  }
+
+  function newId() {
+    const a = new Uint32Array(2); crypto.getRandomValues(a);
+    return a[0].toString(36) + a[1].toString(36);
+  }
+
+  function validId(id) {
+    return typeof id === 'string' && /^[a-z0-9]{1,32}$/.test(id) ? id : '';
+  }
+
+  const isHub = () => role === 'host';
+  const chatLive = () => connected && !alone;
+
+  // Names: "You" for me; in 2-person chats the other person is just "They"
+  function nameOf(id) {
+    if (id === myId) return 'You';
+    const m = members.get(id);
+    return m && m.name ? m.name : (groupMode ? 'Someone' : 'They');
+  }
+  function whoDid(id) { return id === myId ? 'You' : (groupMode ? nameOf(id) : 'They'); }
+  const NAME_COLORS = ['#8cc4ff', '#ffb27a', '#9be39b', '#e7a6ff', '#ffd36e', '#7fe0d6', '#ff9b9e', '#c4c8ff'];
+  function colorOf(id) {
+    let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return NAME_COLORS[h % NAME_COLORS.length];
+  }
+
   // ---- Wipe everything ----
   function wipeConversation() {
     cancelRecording();
     messagesEl.querySelectorAll('.msg.voice').forEach((v) => { if (v._audio) { try { v._audio.pause(); v._audio.removeAttribute('src'); } catch (e) {} v._audio = null; } });
     readObserver.disconnect(); onScreen.clear(); clearTimeout(sweepTimer);
     session++;                                        // stops any file still sending
-    outgoing.forEach(o => { o.cancelled = true; if (o.answer) o.answer('cancel'); });
-    incoming.forEach(f => closeStream(f.stream, false));
-    if (rx) { closeStream(rx.stream, false); rx.parts = null; rx = null; }
-    sendingNow = false; updateWakeLock();
-    outgoing = new Map();
-    incoming = new Map();                             // drop partly received files
+    links.forEach((l) => resetLinkTransfers(l));
+    updateWakeLock();
     objectUrls.forEach(u => URL.revokeObjectURL(u));  // free every shared file
     objectUrls = [];
-    sendChain = Promise.resolve();
+    readMap = new Map(); lastSeqBy = new Map(); seqCounter = 0;
     messagesEl.replaceChildren();   // remove every message from the page
     inputEl.value = '';
     $('file-input').value = '';
@@ -110,16 +149,16 @@
     clearInterval(heartbeatTimer); heartbeatTimer = null;
     clearTimeout(joinTimer); joinTimer = null;
     clearTimeout(typingTimer); typingTimer = null;
-    if (fileCh) { try { fileCh.close(); } catch (e) {} fileCh = null; }
-    if (conn) { try { conn.close(); } catch (e) {} }
+    links.forEach((l) => closeLink(l));
+    links = new Map();
     if (peer) { try { peer.destroy(); } catch (e) {} }
-    conn = null; peer = null;
+    peer = null;
     connected = false;
-    code = null; role = null;
+    code = null; role = null; groupMode = false; maxPeople = 2;
+    myId = ''; hostId = ''; members = new Map();
     clearInterval(timerTick); timerTick = null;
-    deadline = 0; timerOption = 0; alone = false; leaveWhenDone = false; pendingJobs = 0; goneRetries = 0;
-    onceMode = false;
-    timerLock = null;
+    deadline = 0; timerOption = 0; lockBy = ''; onceMode = false;
+    alone = false; leaveWhenDone = false; pendingJobs = 0; leaving = false;
     resetChatChrome();
   }
 
@@ -137,124 +176,97 @@
     teardown();
     wipeConversation();
     $('home-err').textContent = message || '';
+    $('name-form').hidden = true;
     show('home');
   }
 
-  // ---- Sending ----
-  function send(obj) {
-    if (conn && conn.open) {
-      try { conn.send(obj); return true; } catch (e) {}
+  // =====================================================================
+  //  Links (one per direct connection)
+  // =====================================================================
+  function makeLink(c) {
+    const link = {
+      lid: newId(), conn: c, open: false, member: '', pending: false, name: '',
+      fileCh: null, chunkBytes: CHUNK_BYTES, rx: null, incoming: new Map(), outgoing: new Map(),
+      sendChain: Promise.resolve(), lastSeen: Date.now(), safety: '', goneRetries: 0, approvalEl: null
+    };
+    links.set(link.lid, link);
+    return link;
+  }
+
+  function linkSend(link, obj) {
+    if (link && link.conn && link.conn.open) {
+      try { link.conn.send(obj); return true; } catch (e) {}
     }
     return false;
   }
 
-  // ---- Connection wiring (both roles) ----
-  function attach(c) {
-    conn = c;
+  const memberLinks = () => [...links.values()].filter((l) => l.member && l.open);
+  const hubLink = () => memberLinks()[0] || null;     // a guest's only link
 
+  // Send to everyone I'm connected to (creator: all members; guest: the creator)
+  function broadcast(obj, exceptLink) {
+    let ok = false;
+    for (const l of memberLinks()) if (l !== exceptLink) ok = linkSend(l, obj) || ok;
+    return ok;
+  }
+
+  function resetLinkTransfers(l) {
+    l.outgoing.forEach((o) => { o.part.cancelled = true; if (o.part.answer) o.part.answer('cancel'); });
+    l.outgoing = new Map();
+    l.incoming.forEach((f) => closeStream(f.stream, false));
+    l.incoming = new Map();
+    if (l.rx) { closeStream(l.rx.stream, false); l.rx.parts = null; l.rx = null; }
+    l.sendChain = Promise.resolve();
+  }
+
+  function closeLink(l) {
+    resetLinkTransfers(l);
+    if (l.fileCh) { try { l.fileCh.close(); } catch (e) {} l.fileCh = null; }
+    if (l.conn) { try { l.conn.close(); } catch (e) {} }
+    l.open = false;
+  }
+
+  function wireLink(link) {
+    const c = link.conn;
     c.on('open', () => {
       if (ended) return;
-      connected = true;
-      clearTimeout(joinTimer);
-      lastSeen = Date.now();
-
-      // Stop listening for new people — this chat is now exactly two devices.
-      if (peer && !peer.disconnected) { try { peer.disconnect(); } catch (e) {} }
-
-      // Tidy the address bar if we came in via a share link
-      if (location.search) history.replaceState(null, '', location.pathname);
-
-      wipeConversation();
-      playSound('join');
-      welcomeEl = document.createElement('div');
-      welcomeEl.className = 'sys welcome';
-      welcomeEl.textContent = '🔒 Connected · end-to-end encrypted · nothing is stored';
-      messagesEl.appendChild(welcomeEl);
-      setupFileChannel(c);
-      showSafetyCode(c);
-      show('chat');
-      setTimeout(() => inputEl.focus(), 50);
-
-      heartbeatTimer = setInterval(() => {
-        send({ t: 'ping' });
-        if (Date.now() - lastSeen > TIMEOUT_MS) {
-          remoteGone('Connection lost', 'The other device stopped responding, so the chat was closed and erased.');
-        }
-      }, HEARTBEAT_MS);
+      link.open = true;
+      link.lastSeen = Date.now();
+      setupFileChannel(link);
+      computeSafety(c).then((s) => { link.safety = s; onSafetyReady(link); });
+      if (isHub()) onGuestConnected(link);
+      startHeartbeat();
     });
-
-    c.on('data', onData);
-
-    c.on('close', () => {
-      if (connected) {
-        remoteGone('The other person left', 'The chat has ended and the whole conversation was erased.');
-      }
-    });
-
-    c.on('error', () => {
-      if (connected) {
-        remoteGone('Connection lost', 'The chat was closed and erased.');
-      }
-    });
+    c.on('data', (d) => onLinkData(link, d));
+    c.on('close', () => linkGone(link, 'left'));
+    c.on('error', () => linkGone(link, 'lost'));
   }
 
-  function onData(data) {
-    if (!data || typeof data !== 'object') return;
-    lastSeen = Date.now();
-    switch (data.t) {
-      case 'msg':
-        if (typeof data.text === 'string' && data.text.length) {
-          clearTyping();
-          addMessage(data.text.slice(0, MAX_LEN), false, validId(data.id));
-          playSound('message');
-        }
-        break;
-      case 'typing':
-        showTyping();
-        break;
-      case 'offer':
-        onOffer(data);
-        break;
-      case 'accept':
-      case 'decline':
-      case 'too-big':
-      case 'stop':
-        onFileControl(data);
-        break;
-      case 'file-cancel':
-        onFileCancelControl(data);
-        break;
-      case 'bye':
-        remoteGone('The other person left', 'The chat has ended and the whole conversation was erased.');
-        break;
-      case 'erase':
-        onEraseRequest(data.id);
-        break;
-      case 'once':
-        applyOnce(!!data.on, false);
-        break;
-      case 'timer':
-        if (timerLock === 'me') { resendTimerState(); break; }   // locked by me — ignore and correct them
-        applyTimer(Number(data.option), Number(data.ms), false, !!data.quiet);
-        break;
-      case 'timer-lock':
-        onLockMessage(!!data.locked);
-        break;
-      case 'leaving-after':
-        addSystem('They’ll leave once their files finish sending');
-        break;
-      case 'busy':
-        failToHome('That chat already has two people in it.');
-        break;
-      // 'ping' just updates lastSeen
-    }
+  function startHeartbeat() {
+    if (heartbeatTimer) return;
+    heartbeatTimer = setInterval(() => {
+      for (const l of [...links.values()]) {
+        if (!l.open) continue;
+        linkSend(l, { t: 'ping' });
+        if (Date.now() - l.lastSeen > TIMEOUT_MS) linkGone(l, 'lost');
+      }
+    }, HEARTBEAT_MS);
   }
 
-  // ---- Host: create a code and wait ----
+  // =====================================================================
+  //  Creator: start a chat (2 people) or a group
+  // =====================================================================
   function startHost(attempt = 0) {
+    const people = Math.min(MAX_GROUP, Math.max(2, Number($('people-select').value) || 2));
+    const name = cleanName($('host-name').value);
+    if (people > 2 && !name) { $('home-err').textContent = 'Enter your name so the group knows who you are.'; $('host-name').focus(); return; }
     teardown();
     ended = false;
     role = 'host';
+    groupMode = people > 2;
+    maxPeople = people;
+    myId = newId(); hostId = myId; myName = groupMode ? name : '';
+    members.set(myId, { name: myName });
     code = makeCode();
     $('host-code').textContent = '······';
     $('wait-err').textContent = '';
@@ -265,32 +277,28 @@
 
     peer.on('open', () => {
       $('host-code').textContent = code;
-      setHostStatus('Waiting for the other person to join…', true);
+      if (groupMode) {
+        if (!connected) enterChat();          // groups: the creator starts chatting straight away
+      } else {
+        setHostStatus('Waiting for the other person to join…', true);
+      }
     });
 
     peer.on('connection', (c) => {
-      // Only one guest allowed
-      if (conn && conn.open) {
-        c.on('open', () => { try { c.send({ t: 'busy' }); } catch (e) {} setTimeout(() => c.close(), 400); });
-        return;
-      }
-      setHostStatus('Someone is joining…', true);
-      attach(c);
+      const link = makeLink(c);
+      wireLink(link);
     });
 
     peer.on('disconnected', () => {
-      // Lost the matchmaking server while still waiting — try to get back on
-      if (!connected && peer && !peer.destroyed) {
+      // Lost the matchmaking server — get back on while people may still join
+      if (peer && !peer.destroyed && (groupMode || !connected)) {
         try { peer.reconnect(); } catch (e) {}
       }
     });
 
     peer.on('error', (err) => {
-      if (connected) return; // the data connection handles its own failures
-      if (err.type === 'unavailable-id' && attempt < 5) {
-        startHost(attempt + 1); // code already taken — pick a new one
-        return;
-      }
+      if (connected) return; // connections handle their own failures
+      if (err.type === 'unavailable-id' && attempt < 5) { startHost(attempt + 1); return; }
       setHostStatus('', false);
       $('wait-err').textContent = friendlyError(err);
     });
@@ -303,7 +311,112 @@
     const span = document.createElement('span'); span.textContent = text; s.appendChild(span);
   }
 
-  // ---- Guest: join with a code ----
+  const seatsTaken = () => 1 + memberLinks().length;               // creator + members
+  const pendingCount = () => [...links.values()].filter((l) => l.pending).length;
+
+  // A device connected to the creator
+  function onGuestConnected(link) {
+    if (!groupMode && (connected || pendingCount() > 0)) {
+      linkSend(link, { t: 'busy' }); setTimeout(() => closeLink(link), 400); links.delete(link.lid); return;
+    }
+    if (groupMode && seatsTaken() >= maxPeople) {
+      linkSend(link, { t: 'busy', group: true }); setTimeout(() => closeLink(link), 400); links.delete(link.lid); return;
+    }
+    link.pending = true;
+    linkSend(link, { t: 'hello', mode: groupMode ? 'group' : 'pair', max: maxPeople });
+    if (!groupMode) setHostStatus('Someone is joining…', true);
+    link.pendingTimer = setTimeout(() => { if (link.pending) { closeLink(link); removeApprovalCard(link); links.delete(link.lid); } }, APPROVAL_TIMEOUT_MS);
+  }
+
+  // The joining device sent its name
+  function onJoinRequest(link, d) {
+    if (!link.pending || link.name) return;
+    link.name = groupMode ? (cleanName(d.name) || 'Guest') : '';
+    if (!groupMode) { approveGuest(link); return; }        // 2-person: the code is the invitation
+    if (seatsTaken() >= maxPeople) { linkSend(link, { t: 'busy', group: true }); setTimeout(() => closeLink(link), 400); return; }
+    showApprovalCard(link);
+    playSound('join');
+  }
+
+  function approveGuest(link) {
+    if (!link.pending || !link.open) return;
+    if (groupMode && seatsTaken() >= maxPeople) { toast('The group is full'); return; }
+    clearTimeout(link.pendingTimer);
+    link.pending = false;
+    link.member = newId();
+    members.set(link.member, { name: link.name });
+    removeApprovalCard(link);
+    if (!groupMode) {
+      // 2-person chat is now complete: stop listening for anyone else
+      if (peer && !peer.disconnected) { try { peer.disconnect(); } catch (e) {} }
+      enterChat();
+    }
+    linkSend(link, {
+      t: 'welcome', you: link.member, host: myId, mode: groupMode ? 'group' : 'pair', max: maxPeople,
+      roster: rosterList(), state: currentState('', true)
+    });
+    if (groupMode) {
+      broadcast({ t: 'joined', id: link.member, name: link.name }, link);
+      broadcastRoster();
+      addSystem(`👋 ${link.name} joined`);
+      updateGroupUi();
+    }
+    if (!groupMode && link.safety) onSafetyReady(link);
+  }
+
+  function denyGuest(link) {
+    linkSend(link, { t: 'denied' });
+    removeApprovalCard(link);
+    setTimeout(() => { closeLink(link); links.delete(link.lid); }, 400);
+  }
+
+  function showApprovalCard(link) {
+    const el = document.createElement('div');
+    el.className = 'sys join-request';
+    const text = document.createElement('div');
+    text.append('🙋 ');
+    const b = document.createElement('b'); b.textContent = link.name; text.appendChild(b);
+    text.append(' wants to join');
+    const codeLine = document.createElement('div');
+    codeLine.className = 'join-code-line';
+    codeLine.textContent = link.safety ? `Their safety code: ${link.safety}` : 'Checking safety code…';
+    const row = document.createElement('div'); row.className = 'join-actions';
+    const yes = document.createElement('button'); yes.type = 'button'; yes.className = 'btn-primary'; yes.textContent = 'Let in';
+    const no = document.createElement('button'); no.type = 'button'; no.className = 'btn-ghost'; no.textContent = 'Deny';
+    yes.addEventListener('click', () => approveGuest(link));
+    no.addEventListener('click', () => denyGuest(link));
+    row.append(yes, no);
+    el.append(text, codeLine, row);
+    el._codeLine = codeLine;
+    link.approvalEl = el;
+    messagesEl.appendChild(el);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function removeApprovalCard(link) {
+    if (link.approvalEl) { link.approvalEl.remove(); link.approvalEl = null; }
+  }
+
+  function rosterList() {
+    return [...members.entries()].map(([id, m]) => ({ id, name: m.name, host: id === hostId }));
+  }
+  function broadcastRoster() {
+    broadcast({ t: 'roster', roster: rosterList(), max: maxPeople });
+    updateGroupUi();
+  }
+
+  // Creator: remove a member
+  function removeMember(memberId) {
+    const link = memberLinks().find((l) => l.member === memberId);
+    if (!link) return;
+    link.removing = true;
+    linkSend(link, { t: 'removed' });
+    setTimeout(() => linkGone(link, 'removed'), 300);
+  }
+
+  // =====================================================================
+  //  Guest: join with a code
+  // =====================================================================
   function joinChat(theCode) {
     teardown();
     ended = false;
@@ -312,27 +425,71 @@
     $('home-err').textContent = '';
     $('joining-code').textContent = code;
     $('join-status').textContent = 'Connecting…';
+    $('name-form').hidden = true;
+    $('join-safety').hidden = true;
     show('joining');
 
     peer = new Peer({ debug: 0 });
 
     peer.on('open', () => {
       $('join-status').textContent = 'Finding the chat…';
-      const c = peer.connect(ID_PREFIX + code, { reliable: true });
-      attach(c);
+      const link = makeLink(peer.connect(ID_PREFIX + code, { reliable: true }));
+      wireLink(link);
       joinTimer = setTimeout(() => {
-        if (!connected) failToHome('Couldn’t connect. Check the code, or ask the other person to make a new one.');
+        if (!connected) failToHome('Couldn’t connect. Check the code, or ask for a new one.');
       }, JOIN_TIMEOUT_MS);
     });
 
     peer.on('error', (err) => {
       if (connected) return;
-      if (err.type === 'peer-unavailable') {
-        failToHome('No chat found with that code. Check it and try again.');
-      } else {
-        failToHome(friendlyError(err));
-      }
+      if (err.type === 'peer-unavailable') failToHome('No chat found with that code. Check it and try again.');
+      else failToHome(friendlyError(err));
     });
+  }
+
+  // The creator said hello: tells us if this is a 2-person chat or a group
+  function onHello(link, d) {
+    if (isHub() || connected) return;
+    clearTimeout(joinTimer);
+    if (d.mode === 'group') {
+      groupMode = true;
+      maxPeople = Math.min(MAX_GROUP, Math.max(3, Number(d.max) || 3));
+      $('join-status').textContent = 'This is a group chat';
+      $('name-form').hidden = false;
+      setTimeout(() => $('guest-name').focus(), 50);
+      if (link.safety) onSafetyReady(link);
+      joinTimer = setTimeout(() => { if (!connected) failToHome('Nobody let you in. Ask the creator to try again.'); }, APPROVAL_TIMEOUT_MS);
+    } else {
+      linkSend(link, { t: 'join' });
+      $('join-status').textContent = 'Connecting…';
+    }
+  }
+
+  function onWelcome(link, d) {
+    if (isHub() || connected) return;
+    clearTimeout(joinTimer);
+    myId = validId(d.you); hostId = validId(d.host);
+    if (!myId || !hostId) return;
+    groupMode = d.mode === 'group';
+    maxPeople = groupMode ? Math.min(MAX_GROUP, Math.max(3, Number(d.max) || 3)) : 2;
+    link.member = hostId;
+    link.pending = false;
+    applyRoster(d.roster);
+    enterChat();
+    if (d.state) applyState(d.state);
+    if (link.safety) onSafetyReady(link);
+  }
+
+  function applyRoster(list) {
+    if (!Array.isArray(list)) return;
+    const next = new Map();
+    for (const m of list.slice(0, MAX_GROUP)) {
+      const id = validId(m && m.id);
+      if (id) next.set(id, { name: cleanName(m.name) || (id === hostId ? 'Creator' : 'Guest') });
+    }
+    if (myId && !next.has(myId)) next.set(myId, { name: myName });
+    members = next;
+    updateGroupUi();
   }
 
   function friendlyError(err) {
@@ -347,7 +504,285 @@
     }
   }
 
-  // ---- Leaving ----
+  // =====================================================================
+  //  Entering the chat screen
+  // =====================================================================
+  let welcomeEl = null;
+  function enterChat() {
+    connected = true;
+    if (location.search) history.replaceState(null, '', location.pathname);
+    wipeConversation();
+    resetChatChrome();
+    playSound('join');
+    welcomeEl = document.createElement('div');
+    welcomeEl.className = 'sys welcome';
+    welcomeEl.textContent = groupMode
+      ? '🔒 Group chat · end-to-end encrypted · nothing is stored'
+      : '🔒 Connected · end-to-end encrypted · nothing is stored';
+    if (groupMode && isHub()) {
+      const line = document.createElement('div');
+      line.className = 'safety-line';
+      line.textContent = `Share the code — you’ll approve each person (up to ${maxPeople} people including you)`;
+      welcomeEl.appendChild(line);
+    }
+    messagesEl.appendChild(welcomeEl);
+    updateGroupUi();
+    show('chat');
+    setTimeout(() => inputEl.focus(), 50);
+    startHeartbeat();
+  }
+
+  // Safety code for a connection is ready
+  function onSafetyReady(link) {
+    if (!link.safety) return;
+    if (link.approvalEl && link.approvalEl._codeLine) link.approvalEl._codeLine.textContent = `Their safety code: ${link.safety} — ask them to read theirs out`;
+    if (!isHub() && !connected && groupMode) {
+      $('join-safety').hidden = false;
+      $('join-safety').textContent = `Your safety code: ${link.safety} — the creator sees it with your request`;
+    }
+    if (!connected || !link.member) return;
+    if (groupMode && isHub()) { updateGroupUi(); return; }   // creator sees each member's code in the member list
+    if (link._safetyShown) return;
+    link._safetyShown = true;
+    $('safety-code').textContent = link.safety;
+    const line = document.createElement('div');
+    line.className = 'safety-line';
+    line.append('Safety code ');
+    const b2 = document.createElement('b'); b2.textContent = link.safety; line.appendChild(b2);
+    line.append(groupMode ? ' — the creator should see the same number for you' : ' — the other person should see the same number');
+    (welcomeEl && welcomeEl.isConnected ? welcomeEl : messagesEl).appendChild(line);
+  }
+
+  // =====================================================================
+  //  Incoming data on a link
+  // =====================================================================
+  function onLinkData(link, d) {
+    if (!d || typeof d !== 'object' || typeof d.t !== 'string') return;
+    link.lastSeen = Date.now();
+    const t = d.t;
+    if (t === 'ping') return;
+
+    // ---- before you're in ----
+    if (isHub() && link.pending) {
+      if (t === 'join') onJoinRequest(link, d);
+      return;                                            // nothing else from people not yet let in
+    }
+    if (!isHub()) {
+      if (t === 'hello') { onHello(link, d); return; }
+      if (t === 'welcome') { onWelcome(link, d); return; }
+      if (t === 'busy') { failToHome(d.group ? 'That group is full.' : 'That chat already has two people in it.'); return; }
+      if (t === 'denied') { failToHome('The creator didn’t let you in.'); return; }
+      if (!connected) return;
+    }
+    if (isHub() && !link.member) return;
+
+    // Who is this from? The creator stamps the sender on everything it passes along.
+    const from = isHub() ? link.member : (validId(d.from) || hostId);
+
+    switch (t) {
+      case 'msg': {
+        const id = validId(d.id);
+        if (!id || typeof d.text !== 'string' || !d.text.length) return;
+        const text = d.text.slice(0, MAX_LEN);
+        clearTyping();
+        addMessage(text, false, id, from);
+        playSound('message');
+        if (isHub()) { broadcast({ t: 'msg', id, text, from }, link); hubRegister(id, from); }
+        break;
+      }
+      case 'typing':
+        showTyping(from);
+        if (isHub()) broadcast({ t: 'typing', from }, link);
+        break;
+      case 'read':                                         // Read once receipts (creator only)
+        if (isHub()) hubNoteRead(validId(d.id), from);
+        break;
+      case 'erase':                                        // decided by the creator
+        if (!isHub()) { const id = validId(d.id); if (id) eraseById(id); }
+        break;
+      case 'set':                                          // a member wants to change a setting
+        if (isHub()) hubApplySetting(from, d, link);
+        break;
+      case 'state':
+        if (!isHub()) applyState(d);
+        break;
+      case 'roster':
+        if (!isHub()) applyRoster(d.roster);
+        break;
+      case 'joined':
+        if (!isHub() && validId(d.id)) addSystem(`👋 ${cleanName(d.name) || 'Someone'} joined`);
+        break;
+      case 'left':
+        if (!isHub() && validId(d.id)) {
+          const n = cleanName(d.name) || 'Someone';
+          addSystem(d.why === 'removed' ? `🚫 ${n} was removed` : d.why === 'lost' ? `📶 ${n} lost connection` : `🚪 ${n} left`);
+          members.delete(d.id);
+          playSound('leave');
+        }
+        break;
+      case 'removed':
+        if (!isHub()) endChat('You were removed', 'The creator removed you from the group. The chat was erased from this device.');
+        break;
+      case 'offer': onOffer(link, d); break;
+      case 'accept': case 'decline': case 'too-big': case 'stop':
+        onFileControl(link, d); break;
+      case 'file-cancel':
+        onFileCancelControl(link, d); break;
+      case 'leaving-after':
+        addSystem(groupMode ? `${nameOf(from)} will leave once their files finish sending` : 'They’ll leave once their files finish sending');
+        if (isHub()) broadcast({ t: 'leaving-after', from }, link);
+        break;
+      case 'bye':
+        linkGone(link, 'left');
+        break;
+    }
+  }
+
+  // =====================================================================
+  //  Someone's connection ended
+  // =====================================================================
+  function linkGone(link, why) {
+    if (!links.has(link.lid)) return;
+    if (ended || leaving) return;
+    // Not yet let in → just drop it
+    if (!link.member) {
+      clearTimeout(link.pendingTimer);
+      removeApprovalCard(link);
+      closeLink(link); links.delete(link.lid);
+      if (!isHub() && !connected && why !== 'removed') failToHome('The connection closed before you got in.');
+      return;
+    }
+    // If a file is still arriving on this link, give its last pieces a moment to land
+    if (link.rx && !link.rx.dropped && link.conn && link.conn.open && link.goneRetries < 5) {
+      link.goneRetries++;
+      setTimeout(() => linkGone(link, why), 1000);
+      return;
+    }
+    if (link.removing) why = 'removed';
+    if (isHub() && groupMode) {
+      // A member left the group — everyone else keeps chatting
+      const name = nameOf(link.member);
+      const memberId = link.member;
+      failLinkTransfers(link, `${name} left`);
+      closeLink(link); links.delete(link.lid);
+      members.delete(memberId);
+      addSystem(why === 'removed' ? `🚫 You removed ${name}` : why === 'lost' ? `📶 ${name} lost connection` : `🚪 ${name} left`);
+      playSound('leave');
+      broadcast({ t: 'left', id: memberId, name, why });
+      broadcastRoster();
+      hubCheckErase();
+      if (peer && peer.disconnected && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} }   // a seat is free again
+      return;
+    }
+    // 2-person chat partner gone, or a group's creator gone
+    const title = groupMode
+      ? (why === 'lost' ? 'Lost connection to the creator' : 'The creator ended the group')
+      : (why === 'lost' ? 'Connection lost' : 'The other person left');
+    const reason = groupMode
+      ? 'The group has ended and the conversation was erased.'
+      : (why === 'lost' ? 'The other device stopped responding, so the chat was closed and erased.' : 'The chat has ended and the whole conversation was erased.');
+    playSound('leave');
+    if (deadline > Date.now()) goAlone(title);
+    else endChat(title, reason);
+  }
+
+  function failLinkTransfers(link, text) {
+    link.outgoing.forEach((o) => { if (!o.part.cancelled) { o.part.cancelled = true; if (o.part.answer) o.part.answer('cancel'); } });
+    link.incoming.forEach((f) => { closeStream(f.stream, false); markFailed(f.ui, text); });
+    link.incoming = new Map();
+    if (link.rx && !link.rx.dropped) { closeStream(link.rx.stream, false); markFailed(link.rx.ui, 'Incomplete — ' + text); }
+    link.rx = null;
+  }
+
+  // Keep the conversation readable (and files saveable) until the timer runs out
+  function goAlone(title) {
+    alone = true;
+    connected = false;
+    clearInterval(heartbeatTimer); heartbeatTimer = null;
+    links.forEach((l) => failLinkTransfers(l, 'the other person left'));
+    links.forEach((l) => closeLink(l));
+    links = new Map();
+    pendingJobs = 0; updateWakeLock();
+    if (peer) { try { peer.destroy(); } catch (e) {} }
+    peer = null;
+    clearTyping();
+
+    $('chat-state').textContent = title;
+    $('head-dot').classList.add('off');
+    $('btn-leave').textContent = 'Erase now';
+    $('timer-select').disabled = true;
+    $('timer-lock').disabled = true;
+    $('once-toggle').disabled = true;
+    inputEl.disabled = true; inputEl.placeholder = groupMode ? 'The group has ended' : 'The other person left';
+    $('btn-attach').disabled = true; $('btn-send').disabled = true; $('btn-mic').disabled = true;
+    cancelRecording();
+    updateGroupUi();
+    const el = document.createElement('div');
+    el.className = 'sys alone';
+    el.textContent = `${title}. You can still read this chat and save any files until ${clockTime(deadline)}. Then everything is erased.`;
+    messagesEl.appendChild(el);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function resetChatChrome() {
+    $('chat-state').textContent = groupMode ? 'Group' : 'Connected';
+    $('head-dot').classList.remove('off');
+    $('btn-leave').textContent = groupMode && isHub() ? 'End group' : groupMode ? 'Leave group' : 'Leave & erase';
+    const sel = $('timer-select'); sel.disabled = false; sel.value = '0';
+    updateLockUi();
+    const once = $('once-toggle'); once.disabled = false; once.setAttribute('aria-pressed', 'false'); once.textContent = '🔥 Read once: Off';
+    inputEl.disabled = false; inputEl.placeholder = window.matchMedia('(pointer: fine)').matches ? 'Type a message or drop files here…' : 'Type a message…';
+    $('btn-attach').disabled = false; $('btn-send').disabled = false; $('btn-mic').disabled = false;
+    updateTimerText();
+    updateGroupUi();
+  }
+
+  // Group bar: code (creator), member count, members button
+  function updateGroupUi() {
+    const bar = $('group-bar');
+    bar.hidden = !groupMode || !(connected || alone);
+    $('safety-chip').hidden = groupMode && isHub();
+    if (!groupMode) return;
+    const count = isHub() ? seatsTaken() : members.size;
+    $('member-count').textContent = `${count}/${maxPeople}`;
+    $('chat-state').textContent = alone ? $('chat-state').textContent : `Group · ${count} of ${maxPeople}`;
+    $('group-code-wrap').hidden = !isHub() || alone;
+    $('btn-group-copy').hidden = !isHub() || alone;
+    $('btn-group-share').hidden = !isHub() || alone;
+    $('group-code').textContent = code || '';
+    if (isHub()) $('group-full').hidden = count < maxPeople;
+    else $('group-full').hidden = true;
+  }
+
+  function showMembers() {
+    const list = document.createElement('div');
+    list.className = 'member-list';
+    const entries = isHub()
+      ? [[myId, { name: myName }], ...memberLinks().map((l) => [l.member, { name: l.name, safety: l.safety }])]
+      : [...members.entries()];
+    for (const [id, m] of entries) {
+      const row = document.createElement('div'); row.className = 'member-row';
+      const nm = document.createElement('span'); nm.className = 'member-name';
+      nm.style.color = id === myId ? '' : colorOf(id);
+      nm.textContent = (id === myId ? (m.name || 'You') + ' (you)' : m.name) + (id === hostId ? ' · creator' : '');
+      row.appendChild(nm);
+      if (isHub() && id !== myId) {
+        const sc = document.createElement('span'); sc.className = 'member-code'; sc.textContent = m.safety ? 'code ' + m.safety : '';
+        const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'file-btn member-remove'; rm.textContent = 'Remove';
+        rm.addEventListener('click', () => { $('dialog').hidden = true; removeMember(id); });
+        row.append(sc, rm);
+      }
+      list.appendChild(row);
+    }
+    const n = isHub() ? seatsTaken() : members.size;
+    showDialog(`Members · ${n} of ${maxPeople}`,
+      isHub() ? 'Each member’s safety code should match the one on their screen.' : 'Your safety code with the creator is shown at the top of the chat.',
+      [{ label: 'Close', value: 'stay' }], list);
+  }
+
+  // =====================================================================
+  //  Leaving
+  // =====================================================================
   function leave() {
     if (alone) {
       showDialog('Erase this chat now?', 'All messages and files will be erased from this device.', [
@@ -356,19 +791,33 @@
       ]).then((c) => { if (c === 'now') endChat('Chat erased', 'You erased the conversation.'); });
       return;
     }
-    const otherKeeps = deadline > Date.now();
-    const keepText = otherKeeps
-      ? `The chat will stay open for the other person until ${clockTime(deadline)}, then be erased.`
-      : 'The conversation will be erased for both of you.';
+    const othersKeep = deadline > Date.now();
+    let title = 'Leave the chat?', keepText, leaveLabel = 'Leave & erase';
+    if (groupMode && isHub()) {
+      title = 'End the group?';
+      leaveLabel = 'End group';
+      keepText = othersKeep
+        ? `You’ll leave and the group ends. The others can still read it until ${clockTime(deadline)}, then it’s erased.`
+        : 'The group ends and the conversation is erased for everyone.';
+    } else if (groupMode) {
+      title = 'Leave the group?';
+      leaveLabel = 'Leave group';
+      keepText = 'The chat is erased from this device. Everyone else keeps chatting.';
+    } else {
+      keepText = othersKeep
+        ? `The chat will stay open for the other person until ${clockTime(deadline)}, then be erased.`
+        : 'The conversation will be erased for both of you.';
+    }
     if (pendingJobs > 0 && !leaveWhenDone) {
+      const autoTimer = !othersKeep && !(lockBy && lockBy !== myId) && !(groupMode && !isHub());
       const options = [
-        { label: (otherKeeps || timerLock === 'them') ? 'Finish sending, then leave' : 'Finish sending, then leave (keeps chat open 10 more min for them)', value: 'after', primary: true },
+        { label: autoTimer ? 'Finish sending, then leave (keeps chat open 10 more min for them)' : 'Finish sending, then leave', value: 'after', primary: true },
         { label: 'Leave now (stops the files)', value: 'now', danger: true },
         { label: 'Stay', value: 'stay' }
       ];
-      showDialog('Files are still sending', 'If you leave now, the other person won’t get the rest of your files.', options).then((choice) => {
+      showDialog('Files are still sending', groupMode ? 'If you leave now, the others won’t get the rest of your files.' : 'If you leave now, the other person won’t get the rest of your files.', options).then((choice) => {
         if (choice === 'now') leaveNow();
-        else if (choice === 'after') startLeaveWhenDone();
+        else if (choice === 'after') startLeaveWhenDone(autoTimer);
       });
       return;
     }
@@ -379,8 +828,8 @@
       ]).then((c) => { if (c === 'now') leaveNow(); });
       return;
     }
-    showDialog('Leave the chat?', keepText, [
-      { label: 'Leave & erase', value: 'now', danger: true },
+    showDialog(title, keepText, [
+      { label: leaveLabel, value: 'now', danger: true },
       { label: 'Stay', value: 'stay' }
     ]).then((c) => { if (c === 'now') leaveNow(); });
   }
@@ -388,18 +837,24 @@
   function leaveNow() {
     if (!connected) { endChat('You left the chat', 'The conversation was erased on this device.'); return; }
     const kept = deadline > Date.now();
-    send({ t: 'bye' });
-    try { if (fileCh && fileCh.readyState === 'open') fileCh.send(JSON.stringify({ t: 'bye' })); } catch (e) {}
+    for (const l of memberLinks()) {
+      linkSend(l, { t: 'bye' });
+      try { if (l.fileCh && l.fileCh.readyState === 'open') l.fileCh.send(JSON.stringify({ t: 'bye' })); } catch (e) {}
+    }
+    let reason;
+    if (groupMode && !isHub()) reason = 'The chat was erased from this device. The others are still chatting.';
+    else if (groupMode) reason = kept ? `The group has ended. The others can still read it until ${clockTime(deadline)}.` : 'The group has ended and was erased for everyone.';
+    else reason = kept ? `The conversation was erased on this device. The other person can still see it until ${clockTime(deadline)}.` : 'The conversation was erased on both devices.';
+    const title = groupMode && isHub() ? 'You ended the group' : groupMode ? 'You left the group' : 'You left the chat';
+    leaving = true;
     // short delay so the goodbye gets out before the connection closes
-    setTimeout(() => endChat('You left the chat', kept
-      ? `The conversation was erased on this device. The other person can still see it until ${clockTime(deadline)}.`
-      : 'The conversation was erased on both devices.'), leaveWhenDone ? 1500 : 150);
+    setTimeout(() => endChat(title, reason), leaveWhenDone ? 1500 : 150);
   }
 
-  function startLeaveWhenDone() {
-    if (!(deadline > Date.now()) && timerLock !== 'them') setTimer(10);   // give them time to save the files
+  function startLeaveWhenDone(autoTimer) {
+    if (autoTimer) requestSetting({ what: 'timer', option: 10 });   // give them time to save the files
     leaveWhenDone = true;
-    send({ t: 'leaving-after' });
+    broadcast({ t: 'leaving-after', from: myId });
     addSystem('You’ll leave once your files finish sending — keep Piyak open');
     $('btn-leave').textContent = 'Leaving after send…';
     checkLeaveWhenDone();
@@ -409,66 +864,9 @@
     if (leaveWhenDone && connected && pendingJobs === 0) leaveNow();
   }
 
-  // The other person left (or the connection dropped)
-  function remoteGone(title, reason) {
-    if (alone || ended || !connected) return;
-    // If a file is still arriving, give its last pieces a moment to land first
-    if (rx && !rx.dropped && conn && conn.open && goneRetries < 5) {
-      goneRetries++;
-      setTimeout(() => remoteGone(title, reason), 1000);
-      return;
-    }
-    playSound('leave');
-    if (deadline > Date.now()) goAlone(title);
-    else endChat(title, reason);
-  }
-
-  // Keep the conversation readable (and files saveable) until the timer runs out
-  function goAlone(title) {
-    alone = true;
-    connected = false;
-    clearInterval(heartbeatTimer); heartbeatTimer = null;
-    // stop anything still moving
-    outgoing.forEach((o) => { if (!o.cancelled) { o.cancelled = true; if (o.answer) o.answer('cancel'); markFailed(o.ui, 'Not sent — the other person left'); } });
-    incoming.forEach((f) => { closeStream(f.stream, false); markFailed(f.ui, 'The other person left'); });
-    incoming = new Map();
-    if (rx && !rx.dropped) { closeStream(rx.stream, false); markFailed(rx.ui, 'Incomplete — the other person left'); }
-    rx = null; sendingNow = false; pendingJobs = 0; updateWakeLock();
-    if (fileCh) { try { fileCh.close(); } catch (e) {} fileCh = null; }
-    if (conn) { try { conn.close(); } catch (e) {} }
-    if (peer) { try { peer.destroy(); } catch (e) {} }
-    conn = null; peer = null;
-    clearTyping();
-
-    $('chat-state').textContent = title;
-    $('head-dot').classList.add('off');
-    $('btn-leave').textContent = 'Erase now';
-    $('timer-select').disabled = true;
-    $('timer-lock').disabled = true;
-    $('once-toggle').disabled = true;
-    inputEl.disabled = true; inputEl.placeholder = 'The other person left';
-    $('btn-attach').disabled = true; $('btn-send').disabled = true; $('btn-mic').disabled = true;
-    cancelRecording();
-    const el = document.createElement('div');
-    el.className = 'sys alone';
-    el.textContent = `${title}. You can still read this chat and save any files until ${clockTime(deadline)}. Then everything is erased.`;
-    messagesEl.appendChild(el);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  }
-
-  function resetChatChrome() {
-    $('chat-state').textContent = 'Connected';
-    $('head-dot').classList.remove('off');
-    $('btn-leave').textContent = 'Leave & erase';
-    const sel = $('timer-select'); sel.disabled = false; sel.value = '0';
-    updateLockUi();
-    const once = $('once-toggle'); once.disabled = false; once.setAttribute('aria-pressed', 'false'); once.textContent = '🔥 Read once: Off';
-    inputEl.disabled = false; inputEl.placeholder = window.matchMedia('(pointer: fine)').matches ? 'Type a message or drop files here…' : 'Type a message…';
-    $('btn-attach').disabled = false; $('btn-send').disabled = false; $('btn-mic').disabled = false;
-    updateTimerText();
-  }
-
-  // ---- Chat timer ----
+  // =====================================================================
+  //  Shared settings (timer, lock, Read once) — the creator's device decides
+  // =====================================================================
   function clockTime(ms) {
     return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   }
@@ -477,75 +875,102 @@
     return o ? o.textContent : min + ' min';
   }
 
-  // Called when *I* pick a timer
-  function setTimer(min) {
-    if (timerLock === 'them') { $('timer-select').value = String(timerOption); return; }
-    const ms = min > 0 ? min * 60 * 1000 : 0;
-    applyTimer(min, ms, true);
-    send({ t: 'timer', option: min, ms });
+  // I changed something in the bar
+  function requestSetting(req) {
+    if (!chatLive()) return;
+    if (isHub()) hubApplySetting(myId, req, null);
+    else linkSend(hubLink(), Object.assign({ t: 'set' }, req));
   }
 
-  // ---- Timer lock ----
-  function setLock(on) {
-    if (timerLock === 'them') return;                 // only the person who locked it can unlock it
-    timerLock = on ? 'me' : null;
-    send({ t: 'timer-lock', locked: on });
-    updateLockUi();
-    addSetting('lock', on ? '🔒 You locked the timer' : '🔓 You unlocked the timer');
+  function currentState(what, quiet) {
+    return {
+      t: 'state', what, quiet: !!quiet,
+      option: timerOption, ms: deadline ? Math.max(1000, deadline - Date.now()) : 0,
+      lockBy, once: onceMode
+    };
   }
 
-  function onLockMessage(locked) {
-    if (locked) {
-      if (timerLock === 'me') {
-        // Both tapped Lock at the same moment — the person who created the code keeps it
-        if (role === 'host') { send({ t: 'timer-lock', locked: true }); resendTimerState(); return; }
+  function hubApplySetting(by, req, fromLink) {
+    const what = req.what;
+    const reject = () => { if (fromLink) linkSend(fromLink, currentState('', true)); else applyState(currentState('', true)); };
+    let s;
+    if (what === 'timer') {
+      if (lockBy && lockBy !== by) { reject(); return; }       // locked by someone else
+      const min = Number(req.option);
+      if (![0, 10, 30, 60, 240, 1440].includes(min)) { reject(); return; }
+      s = currentState('timer'); s.option = min; s.ms = min * 60 * 1000;
+    } else if (what === 'lock') {
+      if (lockBy && lockBy !== by) { reject(); return; }       // only the person who locked it can unlock it
+      s = currentState('lock'); s.lockBy = req.locked ? by : '';
+    } else if (what === 'once') {
+      s = currentState('once'); s.once = !!req.on;
+    } else return;
+    s.by = by;
+    s.byName = by === hostId ? (myName || '') : nameOf(by);
+    applyState(s);
+    // everyone else gets it (the requester too — that's their confirmation)
+    for (const l of memberLinks()) linkSend(l, s);
+  }
 
+  // The creator told us the current settings
+  function applyState(s) {
+    if (!s || typeof s !== 'object') return;
+    const min = Number(s.option), ms = Number(s.ms);
+    const by = validId(s.by);
+    if (by && !members.has(by) && s.byName) members.set(by, { name: cleanName(s.byName) });
+    // timer
+    if (Number.isFinite(min) && Number.isFinite(ms) && ms >= 0 && ms <= 24 * 60 * 60 * 1000 + 60000) {
+      const changed = min !== timerOption || (s.what === 'timer');
+      timerOption = min;
+      deadline = ms > 0 ? Date.now() + ms : 0;
+      $('timer-select').value = String(min);
+      clearInterval(timerTick); timerTick = null;
+      if (deadline) timerTick = setInterval(checkDeadline, 1000);
+      updateTimerText();
+      if (s.what === 'timer' && !s.quiet && changed) {
+        addSetting('timer', deadline
+          ? `⏱ ${whoDid(by)} set a ${optionLabel(min)} timer · closes ${clockTime(deadline)}`
+          : `⏱ ${whoDid(by)} turned the timer off`);
       }
-      timerLock = 'them';
-      updateLockUi();
-      addSetting('lock', '🔒 They locked the timer');
-    } else if (timerLock === 'them') {
-      timerLock = null;
-      updateLockUi();
-      addSetting('lock', '🔓 They unlocked the timer');
     }
-  }
-
-  // Remind the other device of my locked timer (quietly — no new chat notice)
-  function resendTimerState() {
-    send({ t: 'timer', option: timerOption, ms: deadline ? Math.max(1000, deadline - Date.now()) : 0, quiet: true });
+    // lock
+    const newLock = validId(s.lockBy);
+    if (newLock !== lockBy) {
+      lockBy = newLock;
+      if (!s.quiet && s.what === 'lock') {
+        addSetting('lock', lockBy ? `🔒 ${whoDid(lockBy)} locked the timer` : `🔓 ${whoDid(by)} unlocked the timer`);
+      }
+    }
+    updateLockUi();
+    // Read once
+    const on = !!s.once;
+    if (on !== onceMode) {
+      onceMode = on;
+      const btn = $('once-toggle');
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? '🔥 Read once: On' : '🔥 Read once: Off';
+      if (!s.quiet && s.what === 'once') addSetting('once', `🔥 ${whoDid(by)} turned ${on ? 'on' : 'off'} Read once`);
+      if (on) { markVisibleAsRead(); scheduleSweep(); if (isHub()) hubCheckErase(); }
+    } else {
+      $('once-toggle').setAttribute('aria-pressed', String(onceMode));
+    }
   }
 
   function updateLockUi() {
     const box = $('timer-lock'), label = $('timer-lock-label'), wrap = $('lock-wrap');
-    box.checked = timerLock !== null;
-    box.disabled = timerLock === 'them' || alone;
-    label.textContent = timerLock === 'them' ? 'Locked by them' : timerLock === 'me' ? 'Locked' : 'Lock';
-    wrap.classList.toggle('locked', timerLock !== null);
-    wrap.classList.toggle('theirs', timerLock === 'them');
-    $('timer-select').disabled = timerLock === 'them' || alone;
-    $('timer-select').title = timerLock === 'them' ? 'The other person locked the timer' : '';
-  }
-
-  function applyTimer(min, ms, mine, quiet) {
-    if (!Number.isFinite(min) || !Number.isFinite(ms) || ms < 0 || ms > 24 * 60 * 60 * 1000 + 60000) return;
-    timerOption = min;
-    deadline = ms > 0 ? Date.now() + ms : 0;
-    $('timer-select').value = String(min);
-    clearInterval(timerTick); timerTick = null;
-    if (deadline) timerTick = setInterval(checkDeadline, 1000);
-    updateTimerText();
-    updateLockUi();
-    if (quiet) return;
-    const who = mine ? 'You' : 'They';
-    addSetting('timer', deadline
-      ? `⏱ ${who} set a ${optionLabel(min)} timer · closes ${clockTime(deadline)}`
-      : `⏱ ${who} turned the timer off`);
+    const mine = lockBy && lockBy === myId, theirs = lockBy && lockBy !== myId;
+    box.checked = !!lockBy;
+    box.disabled = !!theirs || alone;
+    label.textContent = theirs ? (groupMode ? `Locked by ${nameOf(lockBy)}` : 'Locked by them') : mine ? 'Locked' : 'Lock';
+    wrap.classList.toggle('locked', !!lockBy);
+    wrap.classList.toggle('theirs', !!theirs);
+    $('timer-select').disabled = !!theirs || alone;
+    $('timer-select').title = theirs ? 'Someone else locked the timer' : '';
   }
 
   function updateTimerText() {
     const el = $('timer-left');
-    if (!deadline) { el.textContent = 'Ends when anyone leaves'; return; }
+    if (!deadline) { el.textContent = groupMode ? 'Ends when the creator leaves' : 'Ends when anyone leaves'; return; }
     const left = Math.max(0, deadline - Date.now());
     const h = Math.floor(left / 3600000), m = Math.floor((left % 3600000) / 60000), sec = Math.floor((left % 60000) / 1000);
     const mmss = (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
@@ -555,7 +980,7 @@
   function checkDeadline() {
     if (!deadline) return;
     if (Date.now() >= deadline) {
-      if (connected) send({ t: 'bye' });
+      if (connected) broadcast({ t: 'bye' });
       endChat('Time’s up', 'The chat timer ran out, so the conversation was erased.');
       return;
     }
@@ -565,11 +990,14 @@
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkDeadline(); });
 
   // ---- Small in-app dialog (replaces confirm()) ----
-  function showDialog(title, text, options) {
+  function showDialog(title, text, options, bodyEl) {
     return new Promise((resolve) => {
       const wrap = $('dialog');
       $('dialog-title').textContent = title;
       $('dialog-text').textContent = text;
+      const body = $('dialog-body');
+      body.replaceChildren();
+      if (bodyEl) body.appendChild(bodyEl);
       const box = $('dialog-actions');
       box.replaceChildren();
       const finish = (v) => { wrap.hidden = true; resolve(v); };
@@ -589,7 +1017,7 @@
   // Closing the app/tab, refreshing or navigating away ends the chat and erases everything on this device
   window.addEventListener('pagehide', () => {
     if (connected) {
-      send({ t: 'bye' });
+      broadcast({ t: 'bye' });
       endChat('Chat ended', 'You closed Piyak, so the conversation was erased.');
     } else if (alone) {
       endChat('Chat ended', 'You closed Piyak, so the conversation was erased.');
@@ -600,9 +1028,9 @@
   });
 
   // ---- Safety code ----
-  // Both devices hash the two encryption-key fingerprints of this connection.
+  // Both ends hash the two encryption-key fingerprints of a connection.
   // If nobody is in the middle, both screens show the same 6 digits.
-  async function showSafetyCode(c) {
+  async function computeSafety(c) {
     try {
       const pc = c.peerConnection;
       const grab = (desc) => {
@@ -610,39 +1038,44 @@
         return m ? m[1].toUpperCase() : '';
       };
       const a = grab(pc.localDescription), b = grab(pc.remoteDescription);
-      if (!a || !b || !crypto.subtle) return;
+      if (!a || !b || !crypto.subtle) return '';
       const data = new TextEncoder().encode([a, b].sort().join('|'));
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
       const num = ((hash[0] << 24) >>> 0) + (hash[1] << 16) + (hash[2] << 8) + hash[3];
       const digits = String(num % 1000000).padStart(6, '0');
-      const pretty = digits.slice(0, 3) + ' ' + digits.slice(3);
-      if (!connected) return;
-      $('safety-code').textContent = pretty;
-      const line = document.createElement('div');
-      line.className = 'safety-line';
-      line.append('Safety code ');
-      const b2 = document.createElement('b'); b2.textContent = pretty; line.appendChild(b2);
-      line.append(' — the other person should see the same number');
-      (welcomeEl && welcomeEl.isConnected ? welcomeEl : messagesEl).appendChild(line);
-    } catch (e) { /* safety code is optional */ }
+      return digits.slice(0, 3) + ' ' + digits.slice(3);
+    } catch (e) { return ''; }
   }
 
-  // ---- Rendering ----
+  // =====================================================================
+  //  Rendering
+  // =====================================================================
   function timeNow() {
     return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   }
 
-  function validId(id) {
-    return typeof id === 'string' && /^[a-z0-9]{1,32}$/.test(id) ? id : '';
+  // In groups, other people's bubbles show who sent them
+  function addSenderLabel(el, from, mine) {
+    if (!groupMode || mine || !from) return;
+    const n = document.createElement('div');
+    n.className = 'msg-from';
+    n.style.color = colorOf(from);
+    n.textContent = nameOf(from);
+    el.prepend(n);
   }
 
-  function addMessage(text, mine, id) {
+  function addMessage(text, mine, id, from) {
     const el = document.createElement('div');
     el.className = 'msg text ' + (mine ? 'mine' : 'theirs');
     if (id) el.dataset.mid = id;
+    if (from) el.dataset.from = from;
     el.dataset.at = String(Date.now());
     el.dataset.final = '1';
-    el.textContent = text;              // textContent = no HTML injection
+    const body = document.createElement('span');
+    body.className = 'msg-text';
+    body.textContent = text;              // textContent = no HTML injection
+    el.appendChild(body);
+    addSenderLabel(el, from, mine);
     const t = document.createElement('time');
     t.textContent = timeNow();
     el.appendChild(t);
@@ -702,9 +1135,14 @@
     if (soundOn) { lastSoundAt.message = 0; playSound('message'); }   // quick preview
   }
 
-  // ---- Read once ----
-  // A message counts as "read" once at least 60% of it is on screen while the app is in front.
-  // When a newer message has been read, every older read message is erased.
+  // =====================================================================
+  //  Read once
+  //  A message (text, file or voice) disappears from every screen once
+  //    1) everyone it was sent to has read it, and
+  //    2) its sender has sent another message after it.
+  //  Each device reports what it has read to the creator's device, which decides
+  //  and tells everyone to erase. Nothing is reported unless Read once is on.
+  // =====================================================================
   const onScreen = new Set();
   const readObserver = new IntersectionObserver((entries) => {
     for (const en of entries) {
@@ -718,7 +1156,8 @@
     let changed = false;
     onScreen.forEach((el) => {
       if (el.dataset.voice && el.classList.contains('theirs') && !el.dataset.played) return;   // voice counts once played
-      if (!el.dataset.seen) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); changed = true; } });
+      if (!el.dataset.seen) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); changed = true; }
+    });
     if (changed) scheduleSweep();
   }
   document.addEventListener('visibilitychange', markVisibleAsRead);
@@ -727,37 +1166,60 @@
   function scheduleSweep() {
     if (!onceMode) return;
     clearTimeout(sweepTimer);
-    sweepTimer = setTimeout(sweep, 1000);   // a moment to notice the new message first
+    sweepTimer = setTimeout(reportReads, 1000);   // a moment to notice the new message first
   }
 
-  // Rule: a message (text or file) disappears from both screens once
-  //   1) the person it was sent TO has seen it, and
-  //   2) the person who SENT it has sent another message after it.
-  // Each person's messages only make way for their own next message.
-  // The receiving device decides (it knows what was seen) and tells the sender's device.
-  function sweep() {
+  // Tell the creator which of other people's messages I've now read
+  function reportReads() {
     if (!onceMode) return;
-    const theirs = [...messagesEl.querySelectorAll('.msg.theirs:not(.vanishing)')];
-    for (let i = 0; i < theirs.length; i++) {
-      const el = theirs[i];
-      if (!el.dataset.seen) continue;                   // never erase something you haven't seen
-      if (!el.dataset.final) continue;                  // never erase a file that's still arriving
-      if (i === theirs.length - 1) continue;            // they haven't sent anything after it
-      // Files stay at least FILE_GRACE_MS after you've seen them finished, so there's time to save them
-      if (el.classList.contains('file') && !el.dataset.voice) {
+    messagesEl.querySelectorAll('.msg.theirs:not(.vanishing)').forEach((el) => {
+      if (el.dataset.reported || !el.dataset.mid) return;
+      if (!el.dataset.final || !el.dataset.seen) return;          // never before it's seen / while a file is arriving
+      if (el.dataset.voice) { if (!el.dataset.played) return; }   // voice: only once played
+      else if (el.classList.contains('file')) {                   // files: at least 15 s to save them
         const wait = (Number(el.dataset.seenAt) || 0) + FILE_GRACE_MS - Date.now();
-        if (wait > 0) { setTimeout(scheduleSweep, wait); continue; }
+        if (wait > 0) { setTimeout(scheduleSweep, wait + 50); return; }
       }
-      eraseItem(el);
-      if (el.dataset.mid) send({ t: 'erase', id: el.dataset.mid });
+      el.dataset.reported = '1';
+      if (isHub()) hubNoteRead(el.dataset.mid, myId);
+      else linkSend(hubLink(), { t: 'read', id: el.dataset.mid });
+    });
+  }
+
+  // ---- creator's bookkeeping ----
+  function hubRegister(id, from) {
+    if (!isHub() || !id || readMap.has(id)) return;
+    seqCounter++;
+    const recipients = new Set([myId, ...memberLinks().map((l) => l.member)]);
+    recipients.delete(from);
+    readMap.set(id, { from, seq: seqCounter, recipients, readers: new Set() });
+    lastSeqBy.set(from, seqCounter);
+    hubCheckErase();
+  }
+
+  function hubNoteRead(id, who) {
+    const e = id && readMap.get(id);
+    if (!e || !who) return;
+    e.readers.add(who);
+    hubCheckErase();
+  }
+
+  function hubCheckErase() {
+    if (!isHub() || !onceMode) return;
+    const present = new Set([myId, ...memberLinks().map((l) => l.member)]);
+    for (const [id, e] of readMap) {
+      if (!((lastSeqBy.get(e.from) || 0) > e.seq)) continue;               // sender hasn't sent anything newer
+      let allRead = true;
+      for (const r of e.recipients) if (present.has(r) && !e.readers.has(r)) { allRead = false; break; }
+      if (!allRead) continue;
+      readMap.delete(id);
+      eraseById(id);
+      broadcast({ t: 'erase', id });
     }
   }
 
-  // The other person read past one of MY messages → erase my copy too
-  function onEraseRequest(id) {
-    id = validId(id);
-    if (!id || !onceMode) return;
-    const el = messagesEl.querySelector('.msg.mine[data-mid="' + id + '"]');
+  function eraseById(id) {
+    const el = messagesEl.querySelector('.msg[data-mid="' + id + '"]');
     if (el) eraseItem(el);
   }
 
@@ -786,26 +1248,9 @@
     setTimeout(() => { el.replaceChildren(); el.remove(); }, 400);
   }
 
-  function setOnce(on) {
-    applyOnce(on, true);
-    send({ t: 'once', on });
-  }
-
-  function applyOnce(on, mine) {
-    if (onceMode === on) { $('once-toggle').setAttribute('aria-pressed', String(on)); return; }
-    onceMode = on;
-    const btn = $('once-toggle');
-    btn.setAttribute('aria-pressed', String(on));
-    btn.textContent = on ? '🔥 Read once: On' : '🔥 Read once: Off';
-    const who = mine ? 'You' : 'They';
-    addSetting('once', on ? `🔥 ${who} turned on Read once` : `🔥 ${who} turned off Read once`);
-    if (on) { markVisibleAsRead(); scheduleSweep(); }
-  }
-
   // Setting changes (timer, lock, Read once) are gathered into ONE short line.
   // Changes in a row update that line instead of adding new ones; a new line only starts
   // after someone sends a message.
-  let welcomeEl = null;
   function addSetting(key, text) {
     let el = messagesEl.lastElementChild;
     if (!el || !el.classList.contains('setting')) {
@@ -825,10 +1270,14 @@
     const el = document.createElement('div');
     el.className = 'sys';
     el.textContent = text;
+    const stick = isNearBottom();
     messagesEl.appendChild(el);
+    if (stick) messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  // ---- Files ----
+  // =====================================================================
+  //  File bubbles
+  // =====================================================================
   function formatSize(n) {
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
@@ -846,21 +1295,17 @@
     return '📄';
   }
 
-  function newId() {
-    const a = new Uint32Array(2); crypto.getRandomValues(a);
-    return a[0].toString(36) + a[1].toString(36);
-  }
-
   function safeName(name) {
     return String(name || 'file').replace(/[\/\\?%*:|"<>\u0000-\u001f]/g, '_').slice(0, 200) || 'file';
   }
 
   // Build a file bubble; returns handles to update it
-  function addFileBubble({ id, name, size, mime, mine, voice, dur }) {
-    if (voice) return addVoiceBubble({ id, size, mine, dur });
+  function addFileBubble({ id, name, size, mime, mine, voice, dur, from }) {
+    if (voice) return addVoiceBubble({ id, size, mine, dur, from });
     const el = document.createElement('div');
     el.className = 'msg file ' + (mine ? 'mine' : 'theirs');
     if (id) el.dataset.mid = id;
+    if (from) el.dataset.from = from;
     el.dataset.at = String(Date.now());
     if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }
 
@@ -880,6 +1325,7 @@
     const t = document.createElement('time'); t.textContent = timeNow();
 
     el.append(row, bar, preview, t);
+    addSenderLabel(el, from, mine);
     const stick = isNearBottom();
     messagesEl.appendChild(el);
     if (stick || mine) messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -892,26 +1338,28 @@
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
   }
 
-  function setProgress(ui, done) {
-    const pct = ui.size ? Math.min(100, (done / ui.size) * 100) : 100;
+  function setProgress(ui, done, total) {
+    const of = total || ui.size;
+    const pct = of ? Math.min(100, (done / of) * 100) : 100;
     ui.fill.style.width = pct.toFixed(1) + '%';
   }
 
   function markFailed(ui, text) {
-    if (!ui) return;
+    if (!ui || ui.el.classList.contains('failed')) return;
     ui.el.classList.add('failed');
     fileBecameFinal(ui.el);
-    ui.meta.textContent = formatSize(ui.size) + ' · ' + text;
+    if (ui.meta.isConnected) ui.meta.textContent = (ui.voice ? '' : formatSize(ui.size) + ' · ') + text;
+    else { const m = document.createElement('div'); m.className = 'file-meta'; m.textContent = text; ui.el.insertBefore(m, ui.el.lastElementChild); }
     ui.bar.remove();
     ui.actions.replaceChildren();
   }
 
-  // Show download button + preview once a file is complete (both sides)
   // ---- Recording voice messages ----
   // The microphone is only on while you record; it's switched off the moment you stop or cancel.
   let rec = null;
   async function startRecording() {
-    if (!connected || alone || rec) return;
+    if (!chatLive() || rec) return;
+    if (groupMode && memberLinks().length === 0) { toast('Nobody else is in the group yet'); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
       toast('Voice messages aren’t supported in this browser'); return;
     }
@@ -924,7 +1372,7 @@
       toast(e && e.name === 'NotAllowedError' ? 'Microphone blocked — allow it in your browser settings' : 'No microphone found');
       return;
     }
-    if (!rec || !connected || alone) { stream.getTracks().forEach((t) => t.stop()); rec = null; return; }
+    if (!rec || !chatLive()) { stream.getTracks().forEach((t) => t.stop()); rec = null; return; }
     // MP4/AAC plays on every phone; fall back to WebM/Opus where MP4 recording isn't available
     const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
     const type = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
@@ -965,7 +1413,7 @@
 
   function finishRecording(r) {
     const chunks = r.chunks; r.chunks = null;
-    if (!r.sendIt || r.session !== session || !connected) return;
+    if (!r.sendIt || r.session !== session || !chatLive()) return;
     if (r.dur < 700) { toast('Too short — tap the mic, talk, then tap it again to send'); return; }
     const type = (r.mr.mimeType || 'audio/webm').split(';')[0];
     const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
@@ -980,11 +1428,12 @@
     return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
   }
 
-  function addVoiceBubble({ id, size, mine, dur }) {
+  function addVoiceBubble({ id, size, mine, dur, from }) {
     const el = document.createElement('div');
     el.className = 'msg file voice ' + (mine ? 'mine' : 'theirs');
     el.dataset.voice = '1';
     if (id) el.dataset.mid = id;
+    if (from) el.dataset.from = from;
     el.dataset.at = String(Date.now());
     if (mine) { el.dataset.seen = '1'; el.dataset.seenAt = String(Date.now()); }
 
@@ -1006,6 +1455,7 @@
     const t = document.createElement('time'); t.textContent = '🎤 ' + timeNow();
 
     el.append(row, bar, meta, actions, preview, t);
+    addSenderLabel(el, from, mine);
     const stick = isNearBottom();
     messagesEl.appendChild(el);
     if (stick || mine) messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1073,7 +1523,8 @@
     fileBecameFinal(ui.el);
   }
 
-  function finishFileUi(ui, blobParts, name, mime, mine) {
+  // Show download button + preview once a file is complete
+  function finishFileUi(ui, blobParts, name, mime, mine, sentNote) {
     if (ui.voice) { finishVoiceUi(ui, blobParts, mime, mine); return; }
     const previewable = PREVIEW_TYPES.test(mime);
     // Non-preview files are stored as generic data so the browser always downloads them
@@ -1084,7 +1535,7 @@
 
     ui.bar.remove();
     fileBecameFinal(ui.el);
-    ui.meta.textContent = formatSize(blob.size) + (mine ? ' · Sent' : ' · Received');
+    ui.meta.textContent = formatSize(blob.size) + (mine ? ' · ' + (sentNote || 'Sent') : ' · Received');
 
     const dl = document.createElement('a');
     dl.className = 'file-btn';
@@ -1113,48 +1564,52 @@
     }
   }
 
-  // ================= File transfer engine =================
-  // • Files travel on their own data channel (separate from chat), in 64 KB raw pieces — no
-  //   per-piece packaging overhead, so it's many times faster than before.
-  // • Files up to ASK_BYTES arrive automatically and are kept in memory (with previews).
-  // • Bigger files must be accepted first. Where the browser supports it they're written straight
-  //   to the Downloads folder as they arrive, so even multi-GB files never fill up memory.
-
-  function setupFileChannel(c) {
+  // =====================================================================
+  //  File transfer engine (per connection)
+  //  • Files travel on their own data channel (separate from chat), in 64 KB raw pieces.
+  //  • 2-person chats: files over 50 MB must be accepted first, and where the browser
+  //    supports it they're written straight to Downloads as they arrive.
+  //  • Groups: files up to 250 MB go to the creator, who passes them on to everyone.
+  // =====================================================================
+  function setupFileChannel(link) {
     try {
-      const pc = c.peerConnection;
+      const pc = link.conn.peerConnection;
       // "negotiated" = both sides create the same channel id themselves, no extra handshake needed
-      fileCh = pc.createDataChannel('piyak-files', { negotiated: true, id: 7, ordered: true });
-      fileCh.binaryType = 'arraybuffer';
-      fileCh.bufferedAmountLowThreshold = LOW_WATER;
-      fileCh.onmessage = onFileChannelMessage;
+      const ch = pc.createDataChannel('piyak-files', { negotiated: true, id: 7, ordered: true });
+      ch.binaryType = 'arraybuffer';
+      ch.bufferedAmountLowThreshold = LOW_WATER;
+      ch.onmessage = (e) => onFileChannelMessage(link, e);
+      link.fileCh = ch;
       const max = pc.sctp && pc.sctp.maxMessageSize;
-      chunkBytes = max && max < CHUNK_BYTES ? Math.max(16 * 1024, max) : CHUNK_BYTES;
-    } catch (e) { fileCh = null; }
+      link.chunkBytes = max && max < CHUNK_BYTES ? Math.max(16 * 1024, max) : CHUNK_BYTES;
+    } catch (e) { link.fileCh = null; }
   }
 
-  function fileChannelReady() {
+  function fileChannelReady(link) {
     return new Promise((resolve, reject) => {
-      if (!fileCh) return reject(new Error('no channel'));
-      if (fileCh.readyState === 'open') return resolve();
+      const ch = link.fileCh;
+      if (!ch) return reject(new Error('no channel'));
+      if (ch.readyState === 'open') return resolve();
       const t = setTimeout(() => reject(new Error('timeout')), 10000);
-      fileCh.addEventListener('open', () => { clearTimeout(t); resolve(); }, { once: true });
+      ch.addEventListener('open', () => { clearTimeout(t); resolve(); }, { once: true });
     });
   }
 
-  function waitForDrain() {
+  function waitForDrain(link) {
     return new Promise((resolve) => {
-      if (!fileCh || fileCh.readyState !== 'open' || fileCh.bufferedAmount < HIGH_WATER) return resolve();
-      const done = () => { fileCh && fileCh.removeEventListener('bufferedamountlow', done); clearInterval(poll); resolve(); };
-      fileCh.addEventListener('bufferedamountlow', done);
-      const poll = setInterval(() => { if (!fileCh || fileCh.readyState !== 'open' || fileCh.bufferedAmount < LOW_WATER) done(); }, 250);
+      const ch = link.fileCh;
+      if (!ch || ch.readyState !== 'open' || ch.bufferedAmount < HIGH_WATER) return resolve();
+      const done = () => { ch.removeEventListener('bufferedamountlow', done); clearInterval(poll); resolve(); };
+      ch.addEventListener('bufferedamountlow', done);
+      const poll = setInterval(() => { if (!link.fileCh || ch.readyState !== 'open' || ch.bufferedAmount < LOW_WATER) done(); }, 250);
     });
   }
 
   // ---- Keep the screen awake while a file is moving (phones pause apps when the screen sleeps) ----
   let wakeLock = null;
+  let sendingCount = 0;
   async function updateWakeLock() {
-    const busy = sendingNow || !!(rx && !rx.dropped);
+    const busy = sendingCount > 0 || [...links.values()].some((l) => l.rx && !l.rx.dropped);
     if (busy && !wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
       try {
         wakeLock = await navigator.wakeLock.request('screen');
@@ -1188,6 +1643,21 @@
     ui.meta.textContent = text;
   }
 
+  // Sender side: one bubble, possibly several recipients
+  function jobProgress(job, force) {
+    const ui = job.ui;
+    if (!ui) return;
+    const parts = [...job.parts.values()];
+    if (parts.length <= 1) { trackProgress(ui, parts[0] ? parts[0].sent : 0, force); return; }
+    const now = performance.now();
+    if (!force && now - (ui.lastUi || 0) < 200) return;
+    ui.lastUi = now;
+    const total = ui.size * parts.length;
+    const sent = parts.reduce((a, p) => a + p.sent, 0);
+    setProgress(ui, sent, total);
+    if (!ui.voice) ui.meta.textContent = `${formatSize(ui.size)} · Sending to ${parts.length} · ${Math.floor((sent / total) * 100)}%`;
+  }
+
   function addButton(ui, label, onClick) {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'file-btn'; b.textContent = label;
@@ -1208,7 +1678,7 @@
       typeof ReadableStream === 'function' && typeof MessageChannel === 'function';
   }
 
-  function openDownloadStream(id, name, size) {
+  function openDownloadStream(link, id, name, size) {
     return new Promise((resolve, reject) => {
       const mc = new MessageChannel();
       const timer = setTimeout(() => reject(new Error('service worker did not answer')), 5000);
@@ -1223,7 +1693,7 @@
           resolve({ port: mc.port1, frame });
         } else if (m.t === 'cancelled') {
           // Cancelled from the browser's download list
-          if (rx && rx.id === id && !rx.dropped) stopReceiving('Download cancelled');
+          if (link.rx && link.rx.id === id && !link.rx.dropped) stopReceiving(link, 'Download cancelled');
         }
       };
       navigator.serviceWorker.controller.postMessage({ t: 'piyak-dl', id, name, size }, [mc.port2]);
@@ -1236,12 +1706,22 @@
     setTimeout(() => { try { s.port.close(); } catch (e) {} s.frame.remove(); }, ok ? 30000 : 1000);
   }
 
+  // Run sends on one connection one after another
+  function queueOnLink(link, fn) {
+    const p = link.sendChain.then(fn).catch(() => 'fail');
+    link.sendChain = p.then(() => {}, () => {});
+    return p;
+  }
+
   // ================= Sending =================
   function queueFiles(fileList, opts = {}) {
-    if (!connected) { toast('Not connected'); return; }
+    if (!chatLive()) { toast('Not connected'); return; }
+    const targets = memberLinks();
+    if (targets.length === 0) { toast(groupMode ? 'Nobody else is in the group yet' : 'Not connected'); return; }
     for (const file of fileList) {
-      if (file.size > MAX_STREAM_BYTES) {
-        toast(`"${file.name}" is too big (max ${formatSize(MAX_STREAM_BYTES)})`);
+      const limit = groupMode ? GROUP_MAX_FILE : MAX_STREAM_BYTES;
+      if (file.size > limit) {
+        toast(`"${file.name}" is too big (max ${formatSize(limit)}${groupMode ? ' in groups' : ''})`);
         continue;
       }
       const id = newId();
@@ -1249,113 +1729,143 @@
       const voice = !!opts.voice;
       const ui = addFileBubble({ id, name: file.name, size: file.size, mime, mine: true, voice, dur: opts.dur });
       if (!voice) ui.meta.textContent = formatSize(file.size) + ' · Waiting…';
-      const job = { cancelled: false, started: false, answer: null, ui, voice, dur: Math.round(opts.dur || 0) };
-      outgoing.set(id, job);
+      const job = { id, ui, voice, dur: Math.round(opts.dur || 0), cancelled: false, parts: new Map() };
+      const meta = { id, name: safeName(file.name), size: file.size, mime, voice, dur: job.dur, from: myId };
+      if (isHub()) hubRegister(id, myId);
 
       if (!voice) addButton(ui, 'Cancel', () => {
         if (job.cancelled) return;
         job.cancelled = true;
-        send({ t: 'file-cancel', id });
-        if (job.answer) job.answer('cancel');
+        for (const [lid, part] of job.parts) {
+          const l = links.get(lid);
+          if (l) linkSend(l, { t: 'file-cancel', id });
+          if (part.answer) part.answer('cancel');
+        }
         markFailed(ui, 'Cancelled');
       });
 
       const mySession = session;
       pendingJobs++;
-      sendChain = sendChain.then(() => sendFile(file, id, mime, job, mySession)).catch(() => {})
-        .then(() => { if (mySession === session) { pendingJobs = Math.max(0, pendingJobs - 1); checkLeaveWhenDone(); } });
+      const runs = targets.map((link) => {
+        const part = { lid: link.lid, sent: 0, cancelled: false, answer: null };
+        job.parts.set(link.lid, part);
+        link.outgoing.set(id, { job, part });
+        return queueOnLink(link, () => sendFileTo(link, file, meta, job, part, mySession));
+      });
+      Promise.all(runs).then((results) => {
+        if (mySession !== session) return;
+        pendingJobs = Math.max(0, pendingJobs - 1);
+        if (!job.cancelled) {
+          const ok = results.filter((r) => r === 'ok').length;
+          if (ok > 0) finishFileUi(ui, [file], file.name, mime, true, results.length > 1 ? (ok === results.length ? `Sent to ${ok}` : `Sent to ${ok} of ${results.length}`) : 'Sent');
+          else {
+            const r = results[0];
+            markFailed(ui, r === 'declined' ? 'Declined' : r === 'too-big' ? 'Too large for their browser' : r === 'stopped' ? 'Stopped by the other person' : r === 'gone' ? 'Not sent — they left' : 'Failed to send');
+          }
+        }
+        checkLeaveWhenDone();
+      });
     }
   }
 
-  async function sendFile(file, id, mime, job, mySession) {
-    const ui = job.ui;
-    const live = () => !job.cancelled && mySession === session;
-    if (!live()) return;
-    const name = safeName(file.name);
+  // Creator passes a member's finished file on to everyone else
+  function relayFile(fromLink, meta, blob) {
+    const targets = memberLinks().filter((l) => l !== fromLink);
+    if (!targets.length) return;
+    const job = { id: meta.id, ui: null, voice: meta.voice, dur: meta.dur, cancelled: false, parts: new Map(), relay: true };
+    const mySession = session;
+    for (const link of targets) {
+      const part = { lid: link.lid, sent: 0, cancelled: false, answer: null };
+      job.parts.set(link.lid, part);
+      link.outgoing.set(meta.id, { job, part });
+      queueOnLink(link, () => sendFileTo(link, blob, meta, job, part, mySession));
+    }
+  }
 
+  async function sendFileTo(link, file, meta, job, part, mySession) {
+    const live = () => !job.cancelled && !part.cancelled && mySession === session && link.open && links.has(link.lid);
+    if (!live()) return part.cancelled ? 'stopped' : 'cancel';
+    const ch = () => link.fileCh;
+    let counted = false;
     try {
-      // Big files: ask first
-      if (file.size > ASK_BYTES) {
-        ui.meta.textContent = formatSize(file.size) + ' · Waiting for the other person to accept…';
-        send({ t: 'offer', id, name, size: file.size, mime });
-        const answer = await new Promise((res) => { job.answer = res; });
-        job.answer = null;
-        if (!live()) return;
-        if (answer !== 'accept') {
-          markFailed(ui, answer === 'too-big' ? 'Too large for their browser' : 'Declined');
-          outgoing.delete(id);
-          return;
-        }
+      // 2-person chats: big files must be accepted first
+      if (!groupMode && file.size > ASK_BYTES && !meta.voice) {
+        if (job.ui) job.ui.meta.textContent = formatSize(file.size) + ' · Waiting for the other person to accept…';
+        linkSend(link, { t: 'offer', id: meta.id, name: meta.name, size: file.size, mime: meta.mime });
+        const answer = await new Promise((res) => { part.answer = res; });
+        part.answer = null;
+        if (!live()) return 'cancel';
+        if (answer !== 'accept') return answer === 'too-big' ? 'too-big' : answer === 'decline' ? 'declined' : 'cancel';
       }
 
-      await fileChannelReady();
-      if (!live()) return;
-      sendingNow = true; updateWakeLock();
-      fileCh.send(JSON.stringify(job.voice
-        ? { t: 'start', id, name, size: file.size, mime, voice: true, dur: job.dur }
-        : { t: 'start', id, name, size: file.size, mime }));
-      job.started = true;
-      ui.t0 = 0;
-      trackProgress(ui, 0, true);
+      await fileChannelReady(link);
+      if (!live()) return 'cancel';
+      sendingCount++; counted = true; updateWakeLock();
+      const start = { t: 'start', id: meta.id, name: meta.name, size: file.size, mime: meta.mime };
+      if (meta.voice) { start.voice = true; start.dur = meta.dur; }
+      if (isHub() && meta.from) start.from = meta.from;            // creator stamps the original sender
+      ch().send(JSON.stringify(start));
+      if (job.ui) { job.ui.t0 = 0; jobProgress(job, true); }
 
       const READ = 4 * 1024 * 1024;     // read 4 MB from the file at a time…
       let offset = 0;
       while (offset < file.size) {
         if (!live()) break;
         const block = new Uint8Array(await file.slice(offset, offset + READ).arrayBuffer());
-        for (let p = 0; p < block.byteLength; p += chunkBytes) {   // …and send it in 64 KB pieces
+        for (let p = 0; p < block.byteLength; p += link.chunkBytes) {   // …and send it in 64 KB pieces
           if (!live()) break;
-          if (fileCh.bufferedAmount >= HIGH_WATER) await waitForDrain();
-          if (!live() || fileCh.readyState !== 'open') break;
-          fileCh.send(block.subarray(p, p + chunkBytes));
+          if (ch().bufferedAmount >= HIGH_WATER) await waitForDrain(link);
+          if (!live() || !ch() || ch().readyState !== 'open') break;
+          ch().send(block.subarray(p, p + link.chunkBytes));
         }
         offset += block.byteLength;
-        trackProgress(ui, offset);
+        part.sent = offset;
+        jobProgress(job);
       }
 
       if (!live()) {
-        if (fileCh && fileCh.readyState === 'open') fileCh.send(JSON.stringify({ t: 'cancel', id }));
-        return;
+        if (ch() && ch().readyState === 'open') ch().send(JSON.stringify({ t: 'cancel', id: meta.id }));
+        return part.cancelled ? 'stopped' : 'cancel';
       }
-      if (fileCh.readyState !== 'open') throw new Error('channel closed');
-      fileCh.send(JSON.stringify({ t: 'end', id }));
+      if (ch().readyState !== 'open') throw new Error('channel closed');
+      ch().send(JSON.stringify({ t: 'end', id: meta.id }));
       // wait until everything has actually left this device
-      while (fileCh.readyState === 'open' && fileCh.bufferedAmount > 0 && mySession === session) {
+      while (ch() && ch().readyState === 'open' && ch().bufferedAmount > 0 && mySession === session) {
         await new Promise((r) => setTimeout(r, 100));
       }
-      if (mySession !== session) return;
-      outgoing.delete(id);
-      finishFileUi(ui, [file], file.name, mime, true);
+      if (mySession !== session) return 'cancel';
+      link.outgoing.delete(meta.id);
+      return 'ok';
     } catch (e) {
-      if (mySession === session && !job.cancelled) {
-        send({ t: 'file-cancel', id });
-        markFailed(ui, 'Failed to send');
-        outgoing.delete(id);
-      }
+      if (mySession === session && !job.cancelled && link.open) linkSend(link, { t: 'file-cancel', id: meta.id });
+      link.outgoing.delete(meta.id);
+      return links.has(link.lid) ? 'fail' : 'gone';
     } finally {
-      sendingNow = false; updateWakeLock();
+      if (counted) { sendingCount = Math.max(0, sendingCount - 1); updateWakeLock(); }
     }
   }
 
-  // Other side answered an offer, or asked us to stop
-  function onFileControl(d) {
-    const job = outgoing.get(d.id);
-    if (!job) return;
+  // Someone answered an offer, or asked us to stop
+  function onFileControl(link, d) {
+    const o = link.outgoing.get(d.id);
+    if (!o) return;
+    const { job, part } = o;
     if (d.t === 'accept' || d.t === 'decline' || d.t === 'too-big') {
-      if (job.answer) job.answer(d.t === 'accept' ? 'accept' : d.t);
+      if (part.answer) part.answer(d.t === 'accept' ? 'accept' : d.t);
     } else if (d.t === 'stop') {
-      if (job.cancelled) return;
-      job.cancelled = true;
-      if (job.answer) job.answer('cancel');
-      markFailed(job.ui, 'Stopped by the other person');
-      outgoing.delete(d.id);
+      if (part.cancelled) return;
+      part.cancelled = true;
+      if (part.answer) part.answer('cancel');
+      link.outgoing.delete(d.id);
+      if (job.ui && job.parts.size === 1) markFailed(job.ui, 'Stopped by the other person');
     }
   }
 
   // ================= Receiving =================
-  // A big file is being offered to us
-  function onOffer(d) {
-    if (typeof d.id !== 'string' || incoming.has(d.id)) return;
+  // 2-person chats: a big file is being offered to us
+  function onOffer(link, d) {
+    if (groupMode) return;
+    if (typeof d.id !== 'string' || link.incoming.has(d.id)) return;
     const size = Number(d.size);
     if (!Number.isFinite(size) || size < 0 || size > MAX_STREAM_BYTES) return;
     const name = safeName(d.name);
@@ -1365,58 +1875,59 @@
     ui.bar.hidden = true;
     playSound('file');
     const entry = { id: d.id, name, size, mime, ui, accepted: false, mode: null, stream: null };
-    incoming.set(d.id, entry);
+    link.incoming.set(d.id, entry);
 
     const streamOk = canStreamToDisk();
     if (!streamOk && size > MAX_MEMORY_BYTES) {
-      send({ t: 'too-big', id: d.id });
-      incoming.delete(d.id);
+      linkSend(link, { t: 'too-big', id: d.id });
+      link.incoming.delete(d.id);
       markFailed(ui, `Too large for this browser (max ${formatSize(MAX_MEMORY_BYTES)} here)`);
       return;
     }
     ui.meta.textContent = formatSize(size) + (streamOk ? ' · Will save straight to Downloads' : ' · Wants to send you this file');
 
     addButton(ui, streamOk ? 'Save' : 'Accept', async () => {
-      if (entry.accepted || !incoming.has(d.id)) return;
+      if (entry.accepted || !link.incoming.has(d.id)) return;
       entry.accepted = true;
       ui.actions.replaceChildren();
       ui.meta.textContent = formatSize(size) + ' · Starting…';
       entry.mode = 'memory';
       if (streamOk) {
-        try { entry.stream = await openDownloadStream(d.id, name, size); entry.mode = 'stream'; }
+        try { entry.stream = await openDownloadStream(link, d.id, name, size); entry.mode = 'stream'; }
         catch (e) {
           if (size > MAX_MEMORY_BYTES) {
-            incoming.delete(d.id); send({ t: 'too-big', id: d.id });
+            link.incoming.delete(d.id); linkSend(link, { t: 'too-big', id: d.id });
             markFailed(ui, 'Couldn’t start the download'); return;
           }
         }
       }
-      if (!incoming.has(d.id)) { closeStream(entry.stream, false); return; } // cancelled meanwhile
+      if (!link.incoming.has(d.id)) { closeStream(entry.stream, false); return; } // cancelled meanwhile
       ui.bar.hidden = false;
-      addButton(ui, 'Stop', () => stopReceivingId(d.id));
-      send({ t: 'accept', id: d.id });
+      addButton(ui, 'Stop', () => stopReceivingId(link, d.id));
+      linkSend(link, { t: 'accept', id: d.id });
     });
     addButton(ui, 'Decline', () => {
-      incoming.delete(d.id);
-      send({ t: 'decline', id: d.id });
+      link.incoming.delete(d.id);
+      linkSend(link, { t: 'decline', id: d.id });
       markFailed(ui, 'Declined');
     });
   }
 
-  function stopReceivingId(id) {
-    if (rx && rx.id === id) { stopReceiving('Stopped'); return; }
-    const entry = incoming.get(id);
+  function stopReceivingId(link, id) {
+    if (link.rx && link.rx.id === id) { stopReceiving(link, 'Stopped'); return; }
+    const entry = link.incoming.get(id);
     if (entry) {
-      incoming.delete(id);
+      link.incoming.delete(id);
       closeStream(entry.stream, false);
-      send({ t: 'stop', id });
+      linkSend(link, { t: 'stop', id });
       markFailed(entry.ui, 'Stopped');
     }
   }
 
-  function stopReceiving(text) {
+  function stopReceiving(link, text) {
+    const rx = link.rx;
     if (!rx || rx.dropped) return;
-    send({ t: 'stop', id: rx.id });
+    linkSend(link, { t: 'stop', id: rx.id });
     closeStream(rx.stream, false);
     markFailed(rx.ui, text);
     rx.parts = null;
@@ -1424,63 +1935,70 @@
     updateWakeLock();
   }
 
-  function onFileChannelMessage(e) {
+  function onFileChannelMessage(link, e) {
     const d = e.data;
     if (typeof d === 'string') {
       let m; try { m = JSON.parse(d); } catch (err) { return; }
-      if (m && m.t === 'bye') { remoteGone('The other person left', 'The chat has ended and the whole conversation was erased.'); return; }
+      if (m && m.t === 'bye') { linkGone(link, 'left'); return; }
       if (!m || typeof m.id !== 'string') return;
-      if (m.t === 'start') onRxStart(m);
-      else if (m.t === 'end') onRxEnd(m);
-      else if (m.t === 'cancel') onRxCancel(m);
+      if (m.t === 'start') onRxStart(link, m);
+      else if (m.t === 'end') onRxEnd(link, m);
+      else if (m.t === 'cancel') onRxCancel(link, m);
       return;
     }
+    const rx = link.rx;
     if (!(d instanceof ArrayBuffer) || !rx || rx.dropped) return;
-    lastSeen = Date.now();
+    link.lastSeen = Date.now();
     rx.received += d.byteLength;
-    if (rx.received > rx.size) { stopReceiving('Transfer error'); return; }
+    if (rx.received > rx.size) { stopReceiving(link, 'Transfer error'); return; }
     if (rx.mode === 'stream') {
-      try { rx.stream.port.postMessage(d, [d]); } catch (err) { stopReceiving('Couldn’t save the file'); return; }
+      try { rx.stream.port.postMessage(d, [d]); } catch (err) { stopReceiving(link, 'Couldn’t save the file'); return; }
     } else {
       rx.parts.push(new Uint8Array(d));
     }
     trackProgress(rx.ui, rx.received);
   }
 
-  function onRxStart(m) {
-    if (rx && !rx.dropped) {                 // previous file never finished
-      markFailed(rx.ui, 'Incomplete — try again');
-      closeStream(rx.stream, false);
+  function onRxStart(link, m) {
+    if (!chatLive() || (isHub() && !link.member)) { link.rx = { id: m.id, dropped: true }; return; }
+    if (link.rx && !link.rx.dropped) {                 // previous file never finished
+      markFailed(link.rx.ui, 'Incomplete — try again');
+      closeStream(link.rx.stream, false);
     }
+    const id = validId(m.id);
     const size = Number(m.size);
-    let entry = incoming.get(m.id);
+    let entry = link.incoming.get(m.id);
     if (entry && !entry.accepted) entry = null;       // started without being accepted → refuse
     if (!entry) {
-      if (!Number.isFinite(size) || size < 0 || size > ASK_BYTES || incoming.has(m.id)) {
-        rx = { id: m.id, dropped: true };             // ignore it
-        send({ t: 'stop', id: m.id });
+      const limit = groupMode ? GROUP_MAX_FILE : ASK_BYTES;
+      if (!id || !Number.isFinite(size) || size < 0 || size > limit || link.incoming.has(m.id)) {
+        link.rx = { id: m.id, dropped: true };        // ignore it
+        linkSend(link, { t: 'stop', id: m.id });
         return;
       }
       const name = safeName(m.name);
       const mime = typeof m.mime === 'string' ? m.mime.split(';')[0].trim().slice(0, 100).toLowerCase() : 'application/octet-stream';
       const voice = m.voice === true && VOICE_TYPES.test(mime) && size <= MAX_VOICE_BYTES;
       const dur = Math.min(MAX_VOICE_MS + 5000, Math.max(0, Number(m.dur) || 0));
+      const from = isHub() ? link.member : (validId(m.from) || hostId);
       clearTyping();
-      const ui = addFileBubble({ id: m.id, name, size, mime, mine: false, voice, dur });
-      entry = { id: m.id, name, size, mime, ui, accepted: true, mode: 'memory', stream: null };
+      const ui = addFileBubble({ id, name, size, mime, mine: false, voice, dur, from });
+      entry = { id, name, size, mime, ui, accepted: true, mode: 'memory', stream: null, voice, dur, from };
       if (voice) playSound('message');
-      else { addButton(ui, 'Stop', () => stopReceivingId(m.id)); playSound('file'); }
+      else { addButton(ui, 'Stop', () => stopReceivingId(link, id)); playSound('file'); }
+      if (isHub()) hubRegister(id, from);
     }
-    incoming.delete(m.id);
-    rx = Object.assign(entry, { received: 0, parts: entry.mode === 'memory' ? [] : null, dropped: false });
-    rx.ui.t0 = 0;
-    trackProgress(rx.ui, 0, true);
+    link.incoming.delete(m.id);
+    link.rx = Object.assign(entry, { received: 0, parts: entry.mode === 'memory' ? [] : null, dropped: false });
+    link.rx.ui.t0 = 0;
+    trackProgress(link.rx.ui, 0, true);
     updateWakeLock();
   }
 
-  function onRxEnd(m) {
-    if (!rx || rx.id !== m.id) return;
-    const f = rx; rx = null;
+  function onRxEnd(link, m) {
+    const f = link.rx;
+    if (!f || f.id !== m.id) return;
+    link.rx = null;
     updateWakeLock();
     if (f.dropped) return;
     if (f.received !== f.size) { markFailed(f.ui, 'Incomplete — try again'); closeStream(f.stream, false); return; }
@@ -1491,30 +2009,44 @@
       f.ui.meta.textContent = formatSize(f.size) + ' · Saved to your Downloads';
       fileBecameFinal(f.ui.el);
     } else {
-      finishFileUi(f.ui, f.parts, f.name, f.mime, false);
+      const blob = new Blob(f.parts, { type: f.mime });
       f.parts = null;
+      finishFileUi(f.ui, [blob], f.name, f.mime, false);
+      // Groups: the creator passes it on to everyone else
+      if (isHub() && groupMode) relayFile(link, { id: f.id, name: f.name, size: f.size, mime: f.mime, voice: f.voice, dur: f.dur, from: f.from }, blob);
     }
   }
 
-  function onRxCancel(m) {
-    if (rx && rx.id === m.id) {
-      const f = rx; rx = null;
+  function onRxCancel(link, m) {
+    const f = link.rx;
+    if (f && f.id === m.id) {
+      link.rx = null;
       updateWakeLock();
       if (!f.dropped) { closeStream(f.stream, false); markFailed(f.ui, 'Cancelled by sender'); }
     }
   }
 
-  // Sender cancelled before the file started (sent on the chat channel)
-  function onFileCancelControl(d) {
-    const entry = incoming.get(d.id);
-    if (entry) { incoming.delete(d.id); closeStream(entry.stream, false); markFailed(entry.ui, 'Cancelled by sender'); }
-    else if (rx && rx.id === d.id && !rx.dropped) {
-      closeStream(rx.stream, false); markFailed(rx.ui, 'Cancelled by sender'); rx.dropped = true; updateWakeLock();
+  // Sender cancelled (sent on the chat channel)
+  function onFileCancelControl(link, d) {
+    const entry = link.incoming.get(d.id);
+    if (entry) { link.incoming.delete(d.id); closeStream(entry.stream, false); markFailed(entry.ui, 'Cancelled by sender'); }
+    else if (link.rx && link.rx.id === d.id && !link.rx.dropped) {
+      closeStream(link.rx.stream, false); markFailed(link.rx.ui, 'Cancelled by sender'); link.rx.dropped = true; updateWakeLock();
+    }
+    // creator: the sender cancelled — stop passing it on too
+    if (isHub() && groupMode) {
+      for (const l of memberLinks()) {
+        const o = l.outgoing.get(d.id);
+        if (o && o.job.relay) { o.part.cancelled = true; linkSend(l, { t: 'file-cancel', id: d.id }); }
+      }
     }
   }
 
-  function showTyping() {
-    $('typing').textContent = 'Typing…';
+  // =====================================================================
+  //  Typing indicator
+  // =====================================================================
+  function showTyping(from) {
+    $('typing').textContent = groupMode && from ? `${nameOf(from)} is typing…` : 'Typing…';
     clearTimeout(typingTimer);
     typingTimer = setTimeout(clearTyping, 3000);
   }
@@ -1528,7 +2060,16 @@
     inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + 'px';
   }
 
-  // ---- UI events ----
+  // =====================================================================
+  //  UI events
+  // =====================================================================
+  const peopleSelect = $('people-select');
+  peopleSelect.addEventListener('change', () => {
+    const group = Number(peopleSelect.value) > 2;
+    $('host-name').hidden = !group;
+    $('btn-start').textContent = group ? 'Create a group code' : 'Create a code';
+    if (group) setTimeout(() => $('host-name').focus(), 30);
+  });
   $('btn-start').addEventListener('click', () => { $('home-err').textContent = ''; startHost(); });
 
   const joinInput = $('join-code');
@@ -1540,39 +2081,55 @@
     joinChat(c);
   });
 
+  $('name-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = cleanName($('guest-name').value);
+    if (!name) { toast('Enter your name'); return; }
+    myName = name;
+    const l = [...links.values()][0];
+    if (!l || !linkSend(l, { t: 'join', name })) { failToHome('The connection closed. Try again.'); return; }
+    $('name-form').hidden = true;
+    $('join-status').textContent = 'Waiting for the creator to let you in…';
+  });
+
   $('btn-cancel-host').addEventListener('click', () => failToHome(''));
   $('btn-cancel-join').addEventListener('click', () => failToHome(''));
   $('btn-leave').addEventListener('click', leave);
+  $('btn-members').addEventListener('click', showMembers);
   $('btn-mic').addEventListener('click', () => { if (rec) stopRecording(true); else startRecording(); });
   $('btn-rec-cancel').addEventListener('click', () => cancelRecording());
   document.querySelectorAll('.sound-toggle').forEach((b) => b.addEventListener('click', () => setSound(!soundOn)));
-  $('once-toggle').addEventListener('click', () => { if (connected) setOnce(!onceMode); });
+  $('once-toggle').addEventListener('click', () => requestSetting({ what: 'once', on: !onceMode }));
   $('timer-lock').addEventListener('change', (e) => {
-    if (!connected) { e.target.checked = timerLock !== null; return; }
-    setLock(e.target.checked);
+    if (!chatLive() || (lockBy && lockBy !== myId)) { e.target.checked = !!lockBy; return; }
+    requestSetting({ what: 'lock', locked: e.target.checked });
+    if (!isHub()) e.target.checked = !!lockBy;          // shows for real once the creator confirms
   });
   $('timer-select').addEventListener('change', (e) => {
-    if (!connected) return;
-    setTimer(Number(e.target.value));
+    if (!chatLive() || (lockBy && lockBy !== myId)) { e.target.value = String(timerOption); return; }
+    requestSetting({ what: 'timer', option: Number(e.target.value) });
   });
   $('btn-home').addEventListener('click', () => { ended = false; joinInput.value = ''; $('home-err').textContent = ''; show('home'); });
 
-  $('btn-copy-code').addEventListener('click', async () => {
+  async function copyCode() {
     if (!code) return;
     try { await navigator.clipboard.writeText(code); toast('Code copied'); }
     catch (e) { toast('Copy failed — select the code instead'); }
-  });
-
-  $('btn-share-link').addEventListener('click', async () => {
+  }
+  async function shareLink() {
     if (!code) return;
     const url = location.origin + location.pathname + '?join=' + code;
     if (navigator.share) {
-      try { await navigator.share({ title: 'Join my Piyak chat', text: 'Chat code: ' + code, url }); return; }
+      try { await navigator.share({ title: groupMode ? 'Join my Piyak group' : 'Join my Piyak chat', text: 'Chat code: ' + code, url }); return; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
     try { await navigator.clipboard.writeText(url); toast('Link copied'); }
     catch (e) { toast(url); }
-  });
+  }
+  $('btn-copy-code').addEventListener('click', copyCode);
+  $('btn-share-link').addEventListener('click', shareLink);
+  $('btn-group-copy').addEventListener('click', copyCode);
+  $('btn-group-share').addEventListener('click', shareLink);
 
   $('composer').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1580,9 +2137,14 @@
     if (rec) { stopRecording(true); return; }
     const text = inputEl.value.trim().slice(0, MAX_LEN);
     if (!text) return;
+    if (!chatLive()) { toast('Not connected'); return; }
+    if (groupMode && memberLinks().length === 0) { toast('Nobody else is in the group yet'); return; }
     const id = newId();
-    if (send({ t: 'msg', id, text })) {
-      addMessage(text, true, id);
+    const msg = { t: 'msg', id, text };
+    if (isHub()) msg.from = myId;
+    if (broadcast(msg)) {
+      addMessage(text, true, id, myId);
+      if (isHub()) hubRegister(id, myId);
       inputEl.value = '';
       autoGrow();
     } else {
@@ -1601,9 +2163,9 @@
   inputEl.addEventListener('input', () => {
     autoGrow();
     const now = Date.now();
-    if (now - lastTypingSent > 1500 && inputEl.value) {
+    if (now - lastTypingSent > 1500 && inputEl.value && chatLive()) {
       lastTypingSent = now;
-      send({ t: 'typing' });
+      broadcast(isHub() ? { t: 'typing', from: myId } : { t: 'typing' });
     }
   });
 
@@ -1626,15 +2188,15 @@
   let dragDepth = 0;
   const chatActive = () => $('screen-chat').classList.contains('active');
   const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
-  const canSendNow = () => chatActive() && connected && !alone;
+  const canSendNow = () => chatActive() && chatLive() && memberLinks().length > 0;
 
   function showOverlay() {
     const ok = canSendNow();
     overlay.classList.toggle('blocked', !ok);
     $('drop-title').textContent = ok ? 'Drop to send' : 'Can’t send files right now';
     $('drop-sub').textContent = ok
-      ? 'Files go straight to the other person’s device'
-      : (alone ? 'The other person has left this chat' : 'Connect to someone first');
+      ? (groupMode ? 'Files go to everyone in the group' : 'Files go straight to the other person’s device')
+      : (alone ? (groupMode ? 'The group has ended' : 'The other person has left this chat') : groupMode ? 'Nobody else is in the group yet' : 'Connect to someone first');
     overlay.classList.add('show');
   }
   function hideOverlay() { dragDepth = 0; overlay.classList.remove('show'); }
@@ -1660,7 +2222,7 @@
     e.preventDefault();
     hideOverlay();
     if (!chatActive()) return;
-    if (!canSendNow()) { toast(alone ? 'The other person has left' : 'Not connected'); return; }
+    if (!canSendNow()) { toast(alone ? (groupMode ? 'The group has ended' : 'The other person has left') : groupMode ? 'Nobody else is in the group yet' : 'Not connected'); return; }
     const files = Array.from(e.dataTransfer.files || []).filter((f) => f.size > 0 || f.type);
     if (files.length) queueFiles(files);
     else toast('Folders can’t be sent — drop files instead');
@@ -1670,8 +2232,9 @@
   // On computers, hint that files can be dropped
   if (window.matchMedia('(pointer: fine)').matches) inputEl.placeholder = 'Type a message or drop files here…';
 
-  // ---- Startup ----
-  // ---- Install as an app (PWA) ----
+  // =====================================================================
+  //  Install as an app (PWA)
+  // =====================================================================
   const isStandalone = () =>
     window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   const installCard = $('install-card');
@@ -1707,12 +2270,12 @@
 
   window.addEventListener('appinstalled', () => { installCard.hidden = true; toast('Piyak installed'); });
 
-  // The service worker only makes Piyak installable. It saves nothing: no cache, no data.
+  // The service worker only makes Piyak installable (and streams big downloads). It saves nothing.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
-
+  // ---- Startup ----
   if (typeof Peer === 'undefined') {
     $('home-err').textContent = 'Couldn’t load the connection library. Check your internet and refresh.';
     $('btn-start').disabled = true;

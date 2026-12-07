@@ -1,6 +1,6 @@
 # Piyak
 
-Private two-person chat you can install on any phone or computer. You don't need an account, and nothing is saved.
+Private chats for two people or a group of up to 8, which you can install on any phone or computer. You don't need an account, and nothing is saved.
 
 ## About the name
 
@@ -26,6 +26,19 @@ When that conversation ends, it's gone.
 
    The other device is notified right away, and the conversation is wiped from both screens.
 5. Both screens show a 🔒 **safety code**, a 6-digit number. Compare it with the other person, in person or on a call. If the numbers match, nobody is secretly sitting between your two devices. If they don't match, leave right away.
+
+## Group chats
+
+Under **Start a chat**, choose **Who's chatting?** and pick a group of **up to 3–8 people** (including you), then enter your name.
+
+- **You approve everyone.** People type the code, enter their name and ask to join. You see **"Sam wants to join"** with their **safety code** and tap **Let in** or **Deny**. Ask them to read out the code on their screen; if it matches, it's really them.
+- **The limit is enforced.** Once the group is full, the code stops letting anyone else in. If someone leaves, their seat frees up, but you still approve whoever takes it.
+- **👥 Members** shows who's in. As the creator, you also see each person's safety code and can **Remove** anyone.
+- **When someone leaves**, everyone else keeps chatting. **When the creator leaves** (or the timer runs out), the group ends and is erased for everyone. With a chat timer set, members can still read it until the time is up.
+- **Everything works in groups:** names on every message, "Sam is typing…", files (up to 250 MB each), voice messages, the chat timer and lock, sounds, and Read once.
+- **Read once in a group:** a message disappears from every screen once **everyone** it was sent to has read it and its sender has sent something newer.
+
+**How groups stay private:** the creator's device is the group's hub. Each member has their own direct, end-to-end encrypted connection to the creator, and the creator's device passes messages and files on to everyone else. No server ever sees or stores anything. The creator can see everything, as any group member can.
 
 ## Install it on your phone
 

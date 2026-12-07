@@ -30,7 +30,7 @@
       <div class="brand">
         <img class="logo" src="icons/logo.png" alt="Piyak logo">
         <h1>Piyak</h1>
-        <p>Private two-person chat. No accounts. Nothing saved.</p>
+        <p>Private chats for two or a group. No accounts. Nothing saved.</p>
         <ul class="features desktop-only">
           <li><span>🔒</span><div><b>End-to-end encrypted</b>Messages and files go straight between your two devices.</div></li>
           <li><span>🫧</span><div><b>Nothing is saved</b>When the chat ends, every message and file is erased.</div></li>
@@ -41,7 +41,18 @@
 
       <div class="card">
         <h2>Start a chat</h2>
-        <p>Get a code and give it to the other person.</p>
+        <p>Get a code and give it to the people you want to chat with.</p>
+        <label class="field-label" for="people-select">Who’s chatting?</label>
+        <select id="people-select" class="people-select">
+          <option value="2">Just the two of us</option>
+          <option value="3">Group · up to 3 people</option>
+          <option value="4">Group · up to 4 people</option>
+          <option value="5">Group · up to 5 people</option>
+          <option value="6">Group · up to 6 people</option>
+          <option value="7">Group · up to 7 people</option>
+          <option value="8">Group · up to 8 people</option>
+        </select>
+        <input id="host-name" class="name-input" maxlength="24" placeholder="Your name (shown to the group)" autocomplete="off" spellcheck="false" hidden>
         <button class="btn-primary" id="btn-start">Create a code</button>
       </div>
 
@@ -98,6 +109,12 @@
       <div class="card">
         <h2 class="t-center">Joining <span id="joining-code" class="mono-code"></span></h2>
         <div class="status"><div class="spinner"></div><span id="join-status">Connecting…</span></div>
+        <form id="name-form" class="name-form" autocomplete="off" hidden>
+          <p>This is a group chat. What should everyone call you?</p>
+          <input id="guest-name" class="name-input" maxlength="24" placeholder="Your name" spellcheck="false">
+          <button class="btn-primary" type="submit">Ask to join</button>
+        </form>
+        <p class="note" id="join-safety" hidden></p>
       </div>
       <button class="btn-ghost" id="btn-cancel-join">Cancel</button>
     </div>
@@ -113,6 +130,13 @@
       </div>
       <button class="btn-danger" id="btn-leave">Leave &amp; erase</button>
     </header>
+    <div class="group-bar" id="group-bar" hidden>
+      <span class="group-code" id="group-code-wrap">Code <b id="group-code"></b></span>
+      <button type="button" class="pill-btn" id="btn-group-copy">Copy</button>
+      <button type="button" class="pill-btn" id="btn-group-share">Share</button>
+      <button type="button" class="pill-btn" id="btn-members" title="See who’s in the group">👥 <span id="member-count">1/3</span></button>
+      <span class="group-full" id="group-full" hidden>Full</span>
+    </div>
     <div class="timer-bar">
       <label for="timer-select">⏱ Chat timer</label>
       <select id="timer-select" aria-label="Chat timer">
@@ -190,6 +214,7 @@
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
     <h2 id="dialog-title"></h2>
     <p id="dialog-text"></p>
+    <div id="dialog-body"></div>
     <div class="dialog-actions" id="dialog-actions"></div>
   </div>
 </div>
