@@ -2,6 +2,10 @@
 
 Private chats for two people or a group of up to 8, which you can install on any phone or computer. You don't need an account, and nothing is saved.
 
+### 👉 [Open Piyak](https://gabrielsnowboy.github.io/Piyak/)
+
+Works in any modern browser on phones and computers. Open the link, then install it to your home screen (see below) for one-tap access.
+
 ## About the name
 
 **Piyak** (ᐱᔭᒃ) means **"one"** in the Eastern Cree language. Piyak is the way Cree speakers spell it.
@@ -130,29 +134,9 @@ Piyak is built so there's nothing to leak.
 - Someone can always take a screenshot.
 - Files you tap **Download** on are saved to your device by your own choice.
 
-## Hosting on GitHub Pages
-
-1. Create a new repository and upload **all the files in this folder**, keeping the `icons` folder as it is:
-   ```
-   index.html
-   app.js
-   style.css
-   peerjs.min.js
-   peerjs-LICENSE.txt
-   manifest.webmanifest
-   sw.js
-   icons/
-   README.md
-   ```
-2. Go to **Settings → Pages**.
-3. Under **Source**, pick **Deploy from a branch**. Choose `main` and `/ (root)`, then click **Save**.
-4. After a minute or so, your app will be live at `https://<your-username>.github.io/<repo-name>/`.
-
-You don't need a build step or a server.
-
 ## Notes
 
-- To find each other, the devices briefly use the free public PeerJS matchmaking server (`0.peerjs.com`). It only passes along connection details. Message content never goes to it. Once the two devices connect, the host stops listening so nobody else can use the code.
-- GitHub Pages uses HTTPS automatically, which Piyak needs to be installable.
+- To find each other, the devices briefly use the free public PeerJS matchmaking server (`0.peerjs.com`). It only passes along connection details. Message content never goes to it. In a one-to-one chat, the code stops working once you're connected. In a group, it keeps working until the group is full, but the creator still approves everyone.
+- On networks that block direct connections, traffic is passed through a PeerJS relay server instead. It stays end-to-end encrypted, so the relay can't read it.
 - On a few very strict networks, such as some corporate or school Wi-Fi, direct connections can be blocked. Switching one device to mobile data usually fixes this.
 - Phones often pause browser tabs that are in the background. If one person switches apps for more than about 30 seconds, the chat will end. This is by design.
