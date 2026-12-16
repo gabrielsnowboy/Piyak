@@ -2267,6 +2267,26 @@
     } catch (e) { return false; } finally { clearTimeout(t); }
   }
 
+  // Can this network reach the Piyak website itself? (fresh request, never cached)
+  async function checkSite() {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 7000);
+    try {
+      const r = await fetch('manifest.webmanifest?check=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+      return r.ok;
+    } catch (e) { return false; } finally { clearTimeout(t); }
+  }
+
+  // Does ordinary secure web traffic (HTTPS, port 443) get through? That's what a backup would use.
+  async function checkWeb443() {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 7000);
+    try {
+      await fetch('https://www.cloudflare.com/cdn-cgi/trace?ts=' + Date.now(), { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+      return true;
+    } catch (e) { return false; } finally { clearTimeout(t); }
+  }
+
   // Ask the browser which kinds of connection it can set up on this network
   function checkPaths() {
     return new Promise((resolve) => {
@@ -2298,27 +2318,26 @@
       r.append(icon, text); list.appendChild(r);
       return (ok) => { icon.textContent = ok ? '✅' : '❌'; r.classList.add(ok ? 'ok' : 'bad'); };
     };
-    const setSite = row('Piyak website');
+    const setSite = row('Piyak website (github.io)');
     const setServer = row('Connection server (0.peerjs.com)');
     const setDirect = row('Direct connections');
     const setRelay = row('Encrypted relay (port 3478)');
+    const setWeb = row('Regular secure websites (port 443)');
     const verdict = document.createElement('p'); verdict.className = 'net-verdict'; verdict.textContent = 'Checking this network…';
     list.appendChild(verdict);
     showDialog('Network check', 'Tests what this Wi-Fi or network lets through. Nothing is sent except the test itself.', [{ label: 'Close', value: 'stay' }], list);
 
-    setSite(true);                                   // it loaded, or you wouldn't see this
-    const [server, paths] = await Promise.all([checkServer(), checkPaths()]);
-    setServer(server); setDirect(paths.direct); setRelay(paths.relay);
-    if (!server) {
-      verdict.textContent = '❌ This network blocks Piyak’s connection server, so chats can’t start here. Switch this device to mobile data — or ask the network’s IT team to allow 0.peerjs.com.';
-    } else if (paths.direct) {
-      verdict.textContent = '✅ This network should work with Piyak. If a chat still fails, the other person’s network may be the one blocking it.';
-    } else if (paths.relay) {
-      verdict.textContent = '⚠️ Direct connections are blocked, but Piyak can use the encrypted relay. Chats should work, maybe a bit slower.';
-    } else {
-      verdict.textContent = '❌ This network blocks the connections Piyak needs (typical for work or guest Wi-Fi). Switch this device to mobile data to chat.';
-    }
-    verdict.classList.add(server && (paths.direct || paths.relay) ? 'ok' : 'bad');
+    const [site, server, paths, web] = await Promise.all([checkSite(), checkServer(), checkPaths(), checkWeb443()]);
+    setSite(site); setServer(server); setDirect(paths.direct); setRelay(paths.relay); setWeb(web);
+    const chatOk = server && (paths.direct || paths.relay);
+    const tips = [];
+    if (chatOk && paths.direct) tips.push('✅ Chats should work on this network.');
+    else if (chatOk) tips.push('⚠️ Direct connections are blocked, but the encrypted relay gets through. Chats should work, maybe a bit slower.');
+    else if (web) tips.push('🛠️ This network blocks Piyak’s connection servers, but lets normal secure websites through. A backup server on port 443 (for example a free Cloudflare one) would very likely make Piyak work here.');
+    else tips.push('❌ This network blocks almost everything, including normal secure websites (or the Wi-Fi sign-in page hasn’t been accepted). A backup won’t help here — use mobile data.');
+    if (!site) tips.push('This network also blocks the Piyak website, so the app can’t open here unless it’s saved on your device first.');
+    verdict.textContent = tips.join(' ');
+    verdict.classList.add(chatOk ? 'ok' : 'bad');
   }
 
   document.querySelectorAll('.btn-netcheck').forEach((b) => b.addEventListener('click', runNetworkCheck));
