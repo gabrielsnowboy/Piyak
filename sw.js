@@ -9,7 +9,7 @@
 // Updates: whenever the website is reachable, the page is always loaded fresh from it
 // and the saved copy is refreshed, so you always get the latest version.
 
-const APP_CACHE = 'piyak-app-20261216c';   // change this name to wipe every older saved copy
+const APP_CACHE = 'piyak-app-20261216d';   // change this name to wipe every older saved copy
 const NAV_TIMEOUT_MS = 4000;               // how long to wait for the website before using the saved copy
 const downloads = new Map();               // id -> { stream, name, size } — waiting for the download to start
 

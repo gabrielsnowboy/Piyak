@@ -11,6 +11,12 @@
   // =====================================================================
 
   // ---- Settings ----
+  // Extra backup relay from your own Cloudflare Worker (optional). Leave '' if you don't have one.
+  const RELAY_URL = '';
+  // Free public backup relay on ports 80/443 (Metered Open Relay "static auth"): no account, no cost.
+  // Its address and secret are published openly by Metered for apps to use.
+  const OPEN_RELAY_HOST = 'staticauth.openrelay.metered.ca';
+  const OPEN_RELAY_SECRET = 'openrelayprojectsecret';
   const ID_PREFIX = 'piyak-v2-';          // v2 = group-capable protocol (older versions can't join)
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
   const CODE_LEN = 6;
@@ -112,6 +118,55 @@
   }
 
   const isHub = () => role === 'host';
+
+  // ---- Connection paths: PeerJS's defaults, plus your Cloudflare relay on port 443 if set up ----
+  const ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+  ];
+  let relayCache = null;     // { servers, at } — short-lived relay passwords, kept only in memory
+  // Standard "TURN REST" password: username = expiry time, password = HMAC-SHA1 of it with the shared secret
+  async function openRelayServers() {
+    try {
+      const username = (Math.floor(Date.now() / 1000) + 24 * 3600) + ':piyak';
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(OPEN_RELAY_SECRET), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(username)));
+      const credential = btoa(String.fromCharCode(...sig));
+      return [{
+        urls: [
+          `turn:${OPEN_RELAY_HOST}:80`, `turn:${OPEN_RELAY_HOST}:80?transport=tcp`,
+          `turn:${OPEN_RELAY_HOST}:443`, `turn:${OPEN_RELAY_HOST}:443?transport=tcp`
+        ],
+        username, credential
+      }];
+    } catch (e) { return []; }
+  }
+
+  async function getBackupRelay() {
+    if (relayCache && Date.now() - relayCache.at < 6 * 60 * 60 * 1000) return relayCache.servers;
+    const open = await openRelayServers();
+    if (!RELAY_URL) { relayCache = { servers: open, at: Date.now() }; return open; }
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 4000);
+    try {
+      const r = await fetch(RELAY_URL, { cache: 'no-store', signal: ctl.signal });
+      if (!r.ok) return [];
+      const data = await r.json();
+      const servers = (Array.isArray(data.iceServers) ? data.iceServers : [])
+        .map((s) => ({
+          urls: [].concat(s.urls || []).filter((u) => typeof u === 'string' && /^(stun|turns?):/.test(u) && !/:53\b/.test(u)),
+          username: typeof s.username === 'string' ? s.username : undefined,
+          credential: typeof s.credential === 'string' ? s.credential : undefined
+        }))
+        .filter((s) => s.urls.length);
+      relayCache = { servers: [...open, ...servers], at: Date.now() };
+      return relayCache.servers;
+    } catch (e) { return open; } finally { clearTimeout(t); }
+  }
+  async function peerOpts() {
+    const backup = await getBackupRelay();
+    return backup.length ? { debug: 0, config: { iceServers: [...ICE_SERVERS, ...backup] } } : { debug: 0 };
+  }
   const chatLive = () => connected && !alone;
 
   // Names: "You" for me; in 2-person chats the other person is just "They"
@@ -256,7 +311,7 @@
   // =====================================================================
   //  Creator: start a chat (2 people) or a group
   // =====================================================================
-  function startHost(attempt = 0) {
+  async function startHost(attempt = 0) {
     const people = Math.min(MAX_GROUP, Math.max(2, Number($('people-select').value) || 2));
     const name = cleanName($('host-name').value);
     if (people > 2 && !name) { $('home-err').textContent = 'Enter your name so the group knows who you are.'; $('host-name').focus(); return; }
@@ -273,7 +328,10 @@
     setHostStatus('Getting a code…', true);
     show('waiting');
 
-    peer = new Peer(ID_PREFIX + code, { debug: 0 });
+    const myCode = code;
+    const opts = await peerOpts();
+    if (role !== 'host' || code !== myCode || ended) return;    // cancelled meanwhile
+    peer = new Peer(ID_PREFIX + code, opts);
 
     peer.on('open', () => {
       $('host-code').textContent = code;
@@ -417,7 +475,7 @@
   // =====================================================================
   //  Guest: join with a code
   // =====================================================================
-  function joinChat(theCode) {
+  async function joinChat(theCode) {
     teardown();
     ended = false;
     role = 'guest';
@@ -429,7 +487,9 @@
     $('join-safety').hidden = true;
     show('joining');
 
-    peer = new Peer({ debug: 0 });
+    const opts = await peerOpts();
+    if (role !== 'guest' || code !== theCode || ended) return;  // cancelled meanwhile
+    peer = new Peer(opts);
 
     peer.on('open', () => {
       $('join-status').textContent = 'Finding the chat…';
@@ -2253,11 +2313,6 @@
   // =====================================================================
   //  Network check: what does this Wi-Fi let through?
   // =====================================================================
-  const ICE_SERVERS = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
-  ];
-
   async function checkServer() {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), 7000);
@@ -2288,13 +2343,13 @@
   }
 
   // Ask the browser which kinds of connection it can set up on this network
-  function checkPaths() {
+  function checkPaths(iceServers = ICE_SERVERS) {
     return new Promise((resolve) => {
       const found = { direct: false, relay: false };
       let pc;
       const finish = () => { try { pc.close(); } catch (e) {} resolve(found); };
       try {
-        pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        pc = new RTCPeerConnection({ iceServers });
         pc.createDataChannel('check');
         pc.onicecandidate = (e) => {
           if (!e.candidate) { clearTimeout(timer); finish(); return; }
@@ -2320,24 +2375,32 @@
     };
     const setSite = row('Piyak website (github.io)');
     const setServer = row('Connection server (0.peerjs.com)');
-    const setDirect = row('Direct connections');
+    const setDirect = row('Direct connections (may still be blocked)');
     const setRelay = row('Encrypted relay (port 3478)');
     const setWeb = row('Regular secure websites (port 443)');
+    const setBackup = row('Backup relay (ports 80/443)');
     const verdict = document.createElement('p'); verdict.className = 'net-verdict'; verdict.textContent = 'Checking this network…';
     list.appendChild(verdict);
     showDialog('Network check', 'Tests what this Wi-Fi or network lets through. Nothing is sent except the test itself.', [{ label: 'Close', value: 'stay' }], list);
 
-    const [site, server, paths, web] = await Promise.all([checkSite(), checkServer(), checkPaths(), checkWeb443()]);
+    const backupCheck = async () => {
+      const servers = await getBackupRelay();
+      return servers.length ? (await checkPaths(servers)).relay : false;
+    };
+    const [site, server, paths, web, backup] = await Promise.all([checkSite(), checkServer(), checkPaths(), checkWeb443(), backupCheck()]);
     setSite(site); setServer(server); setDirect(paths.direct); setRelay(paths.relay); setWeb(web);
-    const chatOk = server && (paths.direct || paths.relay);
+    setBackup(backup);
+    const chatOk = server && (paths.relay || backup || paths.direct);
     const tips = [];
-    if (chatOk && paths.direct) tips.push('✅ Chats should work on this network.');
-    else if (chatOk) tips.push('⚠️ Direct connections are blocked, but the encrypted relay gets through. Chats should work, maybe a bit slower.');
+    if (server && (paths.relay || backup)) tips.push(backup && !paths.relay
+      ? '✅ Chats will work here: if direct connections are blocked, Piyak uses the backup relay on ports 80/443.'
+      : '✅ Chats should work on this network.');
+    else if (server && paths.direct) tips.push('⚠️ Chats may work here, but only if direct connections get through — some Wi-Fi networks block them even when this check shows ✅. If a chat can’t connect, a backup relay on port 443 would fix it.');
     else if (web) tips.push('🛠️ This network blocks Piyak’s connection servers, but lets normal secure websites through. A backup server on port 443 (for example a free Cloudflare one) would very likely make Piyak work here.');
     else tips.push('❌ This network blocks almost everything, including normal secure websites (or the Wi-Fi sign-in page hasn’t been accepted). A backup won’t help here — use mobile data.');
     if (!site) tips.push('This network blocks the Piyak website itself — Piyak still opens here from the copy saved on your device, as long as you’ve opened it once with internet.');
     verdict.textContent = tips.join(' ');
-    verdict.classList.add(chatOk ? 'ok' : 'bad');
+    verdict.classList.add(server && (paths.relay || backup) ? 'ok' : chatOk ? 'warn' : 'bad');
   }
 
   document.querySelectorAll('.btn-netcheck').forEach((b) => b.addEventListener('click', runNetworkCheck));

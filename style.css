@@ -653,3 +653,4 @@
   .net-verdict { margin: 6px 0 0 !important; font-size: 14px !important; color: var(--text) !important; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
   .net-verdict.ok { border-color: #1f5a3a; }
   .net-verdict.bad { border-color: #5a2a2d; }
+  .net-verdict.warn { border-color: #6b5a24; }

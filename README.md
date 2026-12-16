@@ -138,7 +138,7 @@ Piyak is built so there's nothing to leak.
 ## Notes
 
 - To find each other, the devices briefly use the free public PeerJS matchmaking server (`0.peerjs.com`). It only passes along connection details. Message content never goes to it. In a one-to-one chat, the code stops working once you're connected. In a group, it keeps working until the group is full, but the creator still approves everyone.
-- On networks that block direct connections, traffic is passed through a PeerJS relay server instead. It stays end-to-end encrypted, so the relay can't read it.
+- On networks that block direct connections, traffic is passed through a relay instead: PeerJS's relay (port 3478) or, as a backup, Metered's free public Open Relay on ports 80/443, which most networks allow. No account or payment is involved. Either way, everything stays end-to-end encrypted, so a relay can't read anything.
 - **Work, school or guest Wi-Fi** often blocks the connections Piyak needs. Tap **📶 Trouble connecting? Check this network** on the start screen: it tests the network and tells you what's blocked. Switching that device to mobile data usually fixes it.
 - **Networks that block the Piyak website:** open Piyak once with internet (mobile data is fine). From then on, it opens from the copy saved on your device, even on networks that block the site. If it has never been opened on that device, the browser's own error page explains what's wrong, for example a Wi-Fi sign-in page that hasn't been accepted yet.
 - Phones often pause browser tabs that are in the background. If one person switches apps for more than about 30 seconds, the chat will end. This is by design.
