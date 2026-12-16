@@ -2335,7 +2335,7 @@
     else if (chatOk) tips.push('⚠️ Direct connections are blocked, but the encrypted relay gets through. Chats should work, maybe a bit slower.');
     else if (web) tips.push('🛠️ This network blocks Piyak’s connection servers, but lets normal secure websites through. A backup server on port 443 (for example a free Cloudflare one) would very likely make Piyak work here.');
     else tips.push('❌ This network blocks almost everything, including normal secure websites (or the Wi-Fi sign-in page hasn’t been accepted). A backup won’t help here — use mobile data.');
-    if (!site) tips.push('This network also blocks the Piyak website, so the app can’t open here unless it’s saved on your device first.');
+    if (!site) tips.push('This network blocks the Piyak website itself — Piyak still opens here from the copy saved on your device, as long as you’ve opened it once with internet.');
     verdict.textContent = tips.join(' ');
     verdict.classList.add(chatOk ? 'ok' : 'bad');
   }
@@ -2380,7 +2380,8 @@
 
   window.addEventListener('appinstalled', () => { installCard.hidden = true; toast('Piyak installed'); });
 
-  // The service worker only makes Piyak installable (and streams big downloads). It saves nothing.
+  // The service worker keeps a copy of Piyak's own app files (never any messages or files)
+  // so it opens even on networks that block the website, and streams big downloads.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

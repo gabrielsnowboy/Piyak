@@ -120,14 +120,15 @@ Each chat allows only two people. If a third person tries the same code, they're
 
 Piyak is built so there's nothing to leak.
 
-- **Nothing is stored.** Piyak never uses cookies, local storage, session storage, IndexedDB, or any offline cache. Messages and files exist only in the open app while the chat is running. They're erased when the chat ends, when either person leaves, or when you close Piyak.
+- **Nothing you say or send is stored.** Piyak never uses cookies, local storage, session storage or IndexedDB. Messages and files exist only in the open app while the chat is running. They're erased when the chat ends, when either person leaves, or when you close Piyak.
+- **Piyak keeps a copy of its own app files** (its code, styles and icons, the same public files anyone can see on GitHub), like any installed app. That's what lets it open on networks that block the Piyak website. It never contains anything you typed or shared.
 - **No servers hold your chats.** Messages and files go straight between the two devices.
 - **End-to-end encrypted.** The connection uses WebRTC, which always encrypts data with DTLS. The 🔒 safety code lets you confirm that nobody is in the middle.
 - **No accounts and no tracking.** There are no sign-ups, analytics, ads, or third-party scripts.
 - **Locked down.** A strict Content Security Policy only lets Piyak's own files run, and the only outside connection allowed is the PeerJS matchmaking server. Everything the other person sends is shown as plain text, so it can't run code in your app. Received files are downloaded, never opened inside Piyak.
 - **One code, one chat.** A code works once. After two people connect, nobody else can join with it, and when the chat ends the code is gone.
 - **The connection library is bundled.** `peerjs.min.js` (PeerJS 1.5.4, MIT license) is included in the repo, so Piyak doesn't load code from another website.
-- **The service worker (`sw.js`) lets phones install Piyak and passes big files straight through to the Downloads folder.** It caches nothing, holds no data, and always fetches the latest version from the network.
+- **The service worker (`sw.js`)** keeps that copy of Piyak's app files, makes Piyak installable, and passes big files straight through to the Downloads folder. Whenever the Piyak website is reachable, it loads fresh, so you always get the latest version.
 
 **What Piyak can't control:**
 - Your phone's keyboard may learn words you type. Piyak turns off autocorrect and spellcheck in the message box.
@@ -139,5 +140,5 @@ Piyak is built so there's nothing to leak.
 - To find each other, the devices briefly use the free public PeerJS matchmaking server (`0.peerjs.com`). It only passes along connection details. Message content never goes to it. In a one-to-one chat, the code stops working once you're connected. In a group, it keeps working until the group is full, but the creator still approves everyone.
 - On networks that block direct connections, traffic is passed through a PeerJS relay server instead. It stays end-to-end encrypted, so the relay can't read it.
 - **Work, school or guest Wi-Fi** often blocks the connections Piyak needs. Tap **📶 Trouble connecting? Check this network** on the start screen: it tests the network and tells you what's blocked. Switching that device to mobile data usually fixes it.
-- If Piyak won't even open on a network, the browser's own error page now explains why: for example, a Wi-Fi sign-in page that hasn't been accepted yet, or a network that blocks the site.
+- **Networks that block the Piyak website:** open Piyak once with internet (mobile data is fine). From then on, it opens from the copy saved on your device, even on networks that block the site. If it has never been opened on that device, the browser's own error page explains what's wrong, for example a Wi-Fi sign-in page that hasn't been accepted yet.
 - Phones often pause browser tabs that are in the background. If one person switches apps for more than about 30 seconds, the chat will end. This is by design.
