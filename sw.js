@@ -1,5 +1,5 @@
 // Piyak service worker
-// 1. Lets phones install Piyak as an app.
+// 1. Lets phones install Piyak as an app (it never intercepts the page itself).
 // 2. Lets big incoming files flow straight into the Downloads folder while they arrive,
 //    so they never have to fit in memory. The data only passes through: it is never cached.
 // It deliberately stores NOTHING: no offline cache, no messages, no files.
@@ -71,17 +71,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Pages: always go to the network. If there is no connection, show a short message instead.
-  if (event.request.mode !== 'navigate') return; // let the browser handle everything else normally
-  event.respondWith(
-    fetch(event.request, { cache: 'no-store' }).catch(() =>
-      new Response(
-        '<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-        '<title>Piyak</title><body style="margin:0;height:100vh;display:grid;place-items:center;' +
-        'background:#0f1115;color:#e8eaf0;font:16px system-ui,sans-serif;text-align:center;padding:24px">' +
-        '<div><h2>You’re offline</h2><p style="color:#8b92a3">Piyak needs an internet connection to reach the other person.<br>Reconnect and try again.</p></div>',
-        { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
-      )
-    )
-  );
+  // Everything else (including the page itself) is left to the browser, untouched.
+  // That way, if a network blocks Piyak or needs a Wi-Fi sign-in first, the browser
+  // can show its own page explaining exactly what's wrong.
 });

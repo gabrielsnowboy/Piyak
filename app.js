@@ -436,7 +436,7 @@
       const link = makeLink(peer.connect(ID_PREFIX + code, { reliable: true }));
       wireLink(link);
       joinTimer = setTimeout(() => {
-        if (!connected) failToHome('Couldn’t connect. Check the code, or ask for a new one.');
+        if (!connected) failToHome('Couldn’t connect. Check the code — or if you’re on work or guest Wi-Fi, it may be blocking chats (tap “Check this network”).');
       }, JOIN_TIMEOUT_MS);
     });
 
@@ -498,8 +498,8 @@
       case 'network':
       case 'server-error':
       case 'socket-error':
-      case 'socket-closed': return 'Couldn’t reach the connection server. Check your internet and try again.';
-      case 'webrtc': return 'The devices couldn’t connect directly (a strict network may be blocking it).';
+      case 'socket-closed': return 'Couldn’t reach Piyak’s connection server. Work or guest Wi-Fi often blocks it — try mobile data, or tap “Check this network”.';
+      case 'webrtc': return 'This network is blocking the connection. Try mobile data, or tap “Check this network”.';
       default: return 'Something went wrong. Please try again.';
     }
   }
@@ -2249,6 +2249,79 @@
 
   // On computers, hint that files can be dropped
   if (window.matchMedia('(pointer: fine)').matches) inputEl.placeholder = 'Type a message or drop files here…';
+
+  // =====================================================================
+  //  Network check: what does this Wi-Fi let through?
+  // =====================================================================
+  const ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+  ];
+
+  async function checkServer() {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 7000);
+    try {
+      const r = await fetch('https://0.peerjs.com/peerjs/id?ts=' + Date.now(), { cache: 'no-store', signal: ctl.signal });
+      return r.ok;
+    } catch (e) { return false; } finally { clearTimeout(t); }
+  }
+
+  // Ask the browser which kinds of connection it can set up on this network
+  function checkPaths() {
+    return new Promise((resolve) => {
+      const found = { direct: false, relay: false };
+      let pc;
+      const finish = () => { try { pc.close(); } catch (e) {} resolve(found); };
+      try {
+        pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+        pc.createDataChannel('check');
+        pc.onicecandidate = (e) => {
+          if (!e.candidate) { clearTimeout(timer); finish(); return; }
+          const c = e.candidate.candidate || '';
+          if (/ typ srflx /.test(c)) found.direct = true;
+          if (/ typ relay /.test(c)) found.relay = true;
+        };
+        pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
+      } catch (e) { resolve(found); return; }
+      const timer = setTimeout(finish, 9000);
+    });
+  }
+
+  async function runNetworkCheck() {
+    const list = document.createElement('div');
+    list.className = 'net-list';
+    const row = (label) => {
+      const r = document.createElement('div'); r.className = 'net-row';
+      const icon = document.createElement('span'); icon.className = 'net-icon'; icon.textContent = '⏳';
+      const text = document.createElement('span'); text.textContent = label;
+      r.append(icon, text); list.appendChild(r);
+      return (ok) => { icon.textContent = ok ? '✅' : '❌'; r.classList.add(ok ? 'ok' : 'bad'); };
+    };
+    const setSite = row('Piyak website');
+    const setServer = row('Connection server (0.peerjs.com)');
+    const setDirect = row('Direct connections');
+    const setRelay = row('Encrypted relay (port 3478)');
+    const verdict = document.createElement('p'); verdict.className = 'net-verdict'; verdict.textContent = 'Checking this network…';
+    list.appendChild(verdict);
+    showDialog('Network check', 'Tests what this Wi-Fi or network lets through. Nothing is sent except the test itself.', [{ label: 'Close', value: 'stay' }], list);
+
+    setSite(true);                                   // it loaded, or you wouldn't see this
+    const [server, paths] = await Promise.all([checkServer(), checkPaths()]);
+    setServer(server); setDirect(paths.direct); setRelay(paths.relay);
+    if (!server) {
+      verdict.textContent = '❌ This network blocks Piyak’s connection server, so chats can’t start here. Switch this device to mobile data — or ask the network’s IT team to allow 0.peerjs.com.';
+    } else if (paths.direct) {
+      verdict.textContent = '✅ This network should work with Piyak. If a chat still fails, the other person’s network may be the one blocking it.';
+    } else if (paths.relay) {
+      verdict.textContent = '⚠️ Direct connections are blocked, but Piyak can use the encrypted relay. Chats should work, maybe a bit slower.';
+    } else {
+      verdict.textContent = '❌ This network blocks the connections Piyak needs (typical for work or guest Wi-Fi). Switch this device to mobile data to chat.';
+    }
+    verdict.classList.add(server && (paths.direct || paths.relay) ? 'ok' : 'bad');
+  }
+
+  document.querySelectorAll('.btn-netcheck').forEach((b) => b.addEventListener('click', runNetworkCheck));
 
   // =====================================================================
   //  Install as an app (PWA)

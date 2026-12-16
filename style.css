@@ -640,3 +640,16 @@
     .timer-bar .select-wrap { display: flex; }
     .timer-bar .select-wrap select { width: 100%; border-radius: 10px; padding: 9px 34px 9px 12px; font-size: 14px; }
   }
+
+  /* ---------- Network check ---------- */
+  .link-btn {
+    background: none; border: 0; padding: 4px; margin: 0 auto;
+    color: #8cc4ff; font-size: 13.5px; font-weight: 500; cursor: pointer;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .net-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+  .net-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); font-size: 14px; }
+  .net-icon { width: 22px; text-align: center; }
+  .net-verdict { margin: 6px 0 0 !important; font-size: 14px !important; color: var(--text) !important; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+  .net-verdict.ok { border-color: #1f5a3a; }
+  .net-verdict.bad { border-color: #5a2a2d; }
